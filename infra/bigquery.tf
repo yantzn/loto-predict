@@ -65,6 +65,23 @@ resource "google_bigquery_table" "prediction_runs" {
   schema = file("${path.module}/schemas/prediction_runs.json")
 }
 
+resource "google_bigquery_table" "prediction_evaluations" {
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.dataset.dataset_id
+  table_id            = local.table_ids.prediction_evaluations
+  deletion_protection = false
+
+  # prediction_evaluations は確定当選番号と prediction_runs の自動照合結果テーブル。
+  time_partitioning {
+    type  = "DAY"
+    field = "evaluated_at"
+  }
+
+  clustering = ["lottery_type", "draw_no"]
+
+  schema = file("${path.module}/schemas/prediction_evaluations.json")
+}
+
 resource "google_bigquery_table" "execution_logs" {
   project    = var.project_id
   dataset_id = google_bigquery_dataset.dataset.dataset_id

@@ -173,6 +173,7 @@ def fetch_loto_results(request):
                 "draw_date": result.draw_date,
                 "result_count": result.result_count,
                 "output_uri": result.output_uri,
+                "carryover_amount": result.carryover_amount,
             }
         )
     except Exception as exc:

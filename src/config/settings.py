@@ -63,6 +63,13 @@ def _to_int(value: Optional[str], default: int) -> int:
     return int(str(value).strip())
 
 
+def _to_bool(value: Optional[str], default: bool) -> bool:
+    """文字列を真偽値に変換し、空なら default を返す。"""
+    if value is None or str(value).strip() == "":
+        return default
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(frozen=True)
 class GCPSettings:
     """GCP のリソース名をまとめる設定。"""
@@ -76,6 +83,7 @@ class GCPSettings:
     raw_bucket_name: str
     import_topic_name: str
     notify_topic_name: str
+    table_prediction_evaluations: str = "prediction_evaluations"
 
 
 @dataclass(frozen=True)
@@ -92,6 +100,13 @@ class LotterySettings:
     loto7_number_min: int
     loto7_number_max: int
     loto7_pick_count: int
+    strategy_loto6: str = "disjoint_ev_v1"
+    strategy_loto7: str = "disjoint_ev_v1"
+    dynamic_sizing_enabled: bool = False
+    carryover_boost_count_loto6: int = 7
+    carryover_boost_count_loto7: int = 5
+    carryover_low_count_loto6: int = 3
+    carryover_low_count_loto7: int = 3
 
     def stats_target_draws_for(self, lottery_type: str) -> int:
         """ロト種別ごとの参照履歴件数を返す。"""
@@ -100,6 +115,31 @@ class LotterySettings:
             return self.history_limit_loto6 or self.default_stats_target_draws
         if normalized == "loto7":
             return self.history_limit_loto7 or self.default_stats_target_draws
+        raise ValueError(f"unsupported lottery_type: {lottery_type}")
+
+    def strategy_for(self, lottery_type: str) -> str:
+        """ロト種別ごとのデフォルト予想戦略を返す。"""
+        normalized = str(lottery_type).strip().lower()
+        if normalized == "loto6":
+            return self.strategy_loto6
+        if normalized == "loto7":
+            return self.strategy_loto7
+        raise ValueError(f"unsupported lottery_type: {lottery_type}")
+
+    def carryover_boost_count_for(self, lottery_type: str) -> int:
+        normalized = str(lottery_type).strip().lower()
+        if normalized == "loto6":
+            return self.carryover_boost_count_loto6
+        if normalized == "loto7":
+            return self.carryover_boost_count_loto7
+        raise ValueError(f"unsupported lottery_type: {lottery_type}")
+
+    def carryover_low_count_for(self, lottery_type: str) -> int:
+        normalized = str(lottery_type).strip().lower()
+        if normalized == "loto6":
+            return self.carryover_low_count_loto6
+        if normalized == "loto7":
+            return self.carryover_low_count_loto7
         raise ValueError(f"unsupported lottery_type: {lottery_type}")
 
 
@@ -193,6 +233,11 @@ def get_settings() -> AppSettings:
             table_loto6_history=_first_env("BQ_TABLE_LOTO6_HISTORY", default="loto6_history") or "loto6_history",
             table_loto7_history=_first_env("BQ_TABLE_LOTO7_HISTORY", default="loto7_history") or "loto7_history",
             table_prediction_runs=_first_env("BQ_TABLE_PREDICTION_RUNS", default="prediction_runs") or "prediction_runs",
+            table_prediction_evaluations=_first_env(
+                "BQ_TABLE_PREDICTION_EVALUATIONS",
+                default="prediction_evaluations",
+            )
+            or "prediction_evaluations",
             raw_bucket_name=_first_env("GCS_BUCKET_RAW", default="") or "",
             import_topic_name=_first_env("PUBSUB_IMPORT_TOPIC", default="import-loto-results") or "import-loto-results",
             notify_topic_name=_first_env("PUBSUB_NOTIFY_TOPIC", default="notify-loto-prediction") or "notify-loto-prediction",
@@ -208,6 +253,19 @@ def get_settings() -> AppSettings:
             loto7_number_min=_to_int(_first_env("LOTO7_NUMBER_MIN"), 1),
             loto7_number_max=_to_int(_first_env("LOTO7_NUMBER_MAX"), 37),
             loto7_pick_count=_to_int(_first_env("LOTO7_PICK_COUNT"), 7),
+            strategy_loto6=(
+                _first_env("PREDICTION_STRATEGY_LOTO6", default="disjoint_ev_v1")
+                or "disjoint_ev_v1"
+            ).lower(),
+            strategy_loto7=(
+                _first_env("PREDICTION_STRATEGY_LOTO7", default="disjoint_ev_v1")
+                or "disjoint_ev_v1"
+            ).lower(),
+            dynamic_sizing_enabled=_to_bool(_first_env("DYNAMIC_SIZING_ENABLED"), False),
+            carryover_boost_count_loto6=_to_int(_first_env("CARRYOVER_BOOST_COUNT_LOTO6"), 7),
+            carryover_boost_count_loto7=_to_int(_first_env("CARRYOVER_BOOST_COUNT_LOTO7"), 5),
+            carryover_low_count_loto6=_to_int(_first_env("CARRYOVER_LOW_COUNT_LOTO6"), 3),
+            carryover_low_count_loto7=_to_int(_first_env("CARRYOVER_LOW_COUNT_LOTO7"), 3),
         ),
         line=LineSettings(
             channel_access_token=_first_env("LINE_CHANNEL_ACCESS_TOKEN", default=None),

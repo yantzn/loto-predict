@@ -73,6 +73,47 @@ def load_result_set(paths: Sequence[str | Path]) -> pd.DataFrame:
     return pd.DataFrame.from_records(records)
 
 
+def clustered_bootstrap_diff(
+    df_a: pd.DataFrame,
+    df_b: pd.DataFrame,
+    metric: str,
+    cluster_col: str = "target_draw_no",
+    n_boot: int = 2000,
+) -> dict[str, float]:
+    """回号単位でクラスタ化したブートストラップ信頼区間（同一回号の多シード水増しを防止）。"""
+    if df_a.empty or df_b.empty:
+        raise ValueError("Both dataframes must contain at least one observation")
+
+    grouped_a = df_a.groupby(cluster_col)[metric].mean()
+    grouped_b = df_b.groupby(cluster_col)[metric].mean()
+    common_draws = sorted(set(grouped_a.index) & set(grouped_b.index))
+    if not common_draws:
+        return bootstrap_diff(
+            list(df_a[metric].astype(float)),
+            list(df_b[metric].astype(float)),
+            n_boot=n_boot,
+        )
+
+    paired_diffs = [float(grouped_a.loc[d] - grouped_b.loc[d]) for d in common_draws]
+    random_state = random.Random(0)
+    boot_means: list[float] = []
+    n_clusters = len(paired_diffs)
+    for _ in range(n_boot):
+        sample = [random_state.choice(paired_diffs) for _ in range(n_clusters)]
+        boot_means.append(sum(sample) / n_clusters)
+
+    boot_means.sort()
+    lower_index = int(0.025 * len(boot_means))
+    upper_index = int(0.975 * len(boot_means)) - 1
+    mean_diff = sum(boot_means) / len(boot_means)
+    return {
+        "diff_mean": round(mean_diff, 4),
+        "ci_lower": round(boot_means[max(0, lower_index)], 4),
+        "ci_upper": round(boot_means[min(len(boot_means) - 1, upper_index)], 4),
+        "n_draws": n_clusters,
+    }
+
+
 def bootstrap_diff(series_a: Sequence[float], series_b: Sequence[float], n_boot: int = 2000) -> dict[str, float]:
     if not series_a or not series_b:
         raise ValueError("Both series must contain at least one observation")
@@ -228,9 +269,11 @@ def analyze_experiment_results(input_dir: str | Path, output_md: str | Path) -> 
                 "avg_pairwise_jaccard",
                 "unique_number_coverage",
             ]:
-                diff = bootstrap_diff(
-                    list(group[metric].astype(float)),
-                    list(baseline_group[metric].astype(float)),
+                source_col = "best_near_miss_score" if metric == "avg_best_score" else metric
+                diff = clustered_bootstrap_diff(
+                    group,
+                    baseline_group,
+                    metric=source_col,
                     n_boot=2000,
                 )
                 row[f"{metric}_delta_mean"] = diff["diff_mean"]

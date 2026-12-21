@@ -181,6 +181,11 @@ def _build_usecase(settings: Any) -> ImportLotoResultsToBQUseCase:
                 "table_prediction_runs",
                 "prediction_runs",
             ),
+            prediction_evaluations_table=getattr(
+                settings.gcp,
+                "table_prediction_evaluations",
+                "prediction_evaluations",
+            ),
         )
     else:
         bq_client = bigquery.Client(project=settings.gcp.project_id or None)
@@ -194,6 +199,11 @@ def _build_usecase(settings: Any) -> ImportLotoResultsToBQUseCase:
                 settings.gcp,
                 "table_prediction_runs",
                 "prediction_runs",
+            ),
+            prediction_evaluations_table=getattr(
+                settings.gcp,
+                "table_prediction_evaluations",
+                "prediction_evaluations",
             ),
         )
 
@@ -249,6 +259,26 @@ def import_loto_results_to_bq(event: Any, context: Any = None) -> dict[str, obje
         if not gcs_uri:
             raise ValueError("gcs_uri is required")
 
+        raw_carryover = payload.get("carryover_amount")
+        carryover_amount: int | None = None
+        if raw_carryover is not None and not isinstance(raw_carryover, bool):
+            try:
+                carryover_amount = int(str(raw_carryover))
+            except (TypeError, ValueError):
+                carryover_amount = None
+
+        raw_payouts = payload.get("tier_payouts")
+        tier_payouts: dict[str, int] | None = None
+        if isinstance(raw_payouts, dict):
+            parsed_payouts: dict[str, int] = {}
+            for k, v in raw_payouts.items():
+                if v is not None and not isinstance(v, bool):
+                    try:
+                        parsed_payouts[str(k)] = int(str(v))
+                    except (TypeError, ValueError):
+                        continue
+            tier_payouts = parsed_payouts or None
+
         usecase = _build_usecase(settings)
         result = usecase.execute(
             ImportLotoResultsInput(
@@ -256,6 +286,8 @@ def import_loto_results_to_bq(event: Any, context: Any = None) -> dict[str, obje
                 gcs_uri=gcs_uri,
                 publish_notify_message=True,
                 execution_id=execution_id or None,
+                carryover_amount=carryover_amount,
+                tier_payouts=tier_payouts,
             )
         )
 
@@ -267,19 +299,22 @@ def import_loto_results_to_bq(event: Any, context: Any = None) -> dict[str, obje
             message=(
                 f"draw_no={result.draw_no} total_rows={result.total_rows} "
                 f"inserted_rows={result.inserted_rows} skipped_rows={result.skipped_rows} "
+                f"notified={result.notified} evaluated_runs={result.evaluated_runs} "
                 f"gcs_uri={result.gcs_uri}"
             ),
         )
 
         logger.info(
             "import_loto_results_to_bq completed. execution_id=%s lottery_type=%s "
-            "draw_no=%s total=%s inserted=%s skipped=%s",
+            "draw_no=%s total=%s inserted=%s skipped=%s notified=%s evaluated_runs=%s",
             result.execution_id,
             result.lottery_type,
             result.draw_no,
             result.total_rows,
             result.inserted_rows,
             result.skipped_rows,
+            result.notified,
+            result.evaluated_runs,
         )
 
         return {
@@ -289,6 +324,8 @@ def import_loto_results_to_bq(event: Any, context: Any = None) -> dict[str, obje
             "total_rows": result.total_rows,
             "inserted_rows": result.inserted_rows,
             "skipped_rows": result.skipped_rows,
+            "notified": result.notified,
+            "evaluated_runs": result.evaluated_runs,
             "gcs_uri": result.gcs_uri,
             "draw_no": result.draw_no,
             "draw_date": result.draw_date,

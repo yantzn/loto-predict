@@ -16,12 +16,23 @@ class PrizeTable:
     third: int
     fourth: int
     fifth: int
-    sixth: int
+    sixth: int = 0
     ticket_cost: int = 300
 
 
 def prize_table_for_draw(lottery_type: str, draw_id: int) -> PrizeTable:
     normalized = str(lottery_type).strip().lower()
+    if normalized == "loto6":
+        return PrizeTable(
+            first=200_000_000,
+            second=10_000_000,
+            third=300_000,
+            fourth=6_800,
+            fifth=1_000,
+            sixth=0,
+            ticket_cost=200,
+        )
+
     if normalized != "loto7":
         raise ValueError(f"unsupported lottery_type for prize table: {lottery_type}")
 
@@ -33,6 +44,7 @@ def prize_table_for_draw(lottery_type: str, draw_id: int) -> PrizeTable:
             fourth=9_100,
             fifth=1_400,
             sixth=1_000,
+            ticket_cost=300,
         )
 
     return PrizeTable(
@@ -42,6 +54,7 @@ def prize_table_for_draw(lottery_type: str, draw_id: int) -> PrizeTable:
         fourth=6_500,
         fifth=1_400,
         sixth=1_000,
+        ticket_cost=300,
     )
 
 

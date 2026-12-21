@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-import json
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, is_dataclass, replace
+from datetime import date, datetime, timedelta
 from io import StringIO
-from uuid import uuid4
 from typing import Any
+from uuid import uuid4
 
 from src.infrastructure.serializer.loto_csv import serialize_results_to_csv
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -15,6 +18,7 @@ class FetchLotoResultsInput:
     output_path: str | None = None
     publish_import_message: bool = True
     execution_id: str | None = None
+    catchup_days: int = 35
 
 
 @dataclass(frozen=True)
@@ -25,6 +29,8 @@ class FetchLotoResultsOutput:
     output_uri: str
     draw_no: int | None
     draw_date: str
+    carryover_amount: int | None = None
+    tier_payouts: dict[str, int] | None = None
 
 
 class FetchLotoResultsUseCase:
@@ -38,9 +44,22 @@ class FetchLotoResultsUseCase:
         lottery_type = self._validate_lottery_type(command.lottery_type)
         execution_id = command.execution_id or str(uuid4())
         latest = self.loto_client.fetch_latest_result(lottery_type)
+        results = self._collect_with_catchup(
+            lottery_type=lottery_type,
+            latest=latest,
+            catchup_days=command.catchup_days,
+        )
+        newest = max(results, key=lambda item: int(item.draw_no))
+        carryover_amount = self._coerce_optional_int(getattr(newest, "carryover_amount", None))
+        if carryover_amount is None:
+            carryover_amount = self._coerce_optional_int(getattr(latest, "carryover_amount", None))
+
+        tier_payouts = self._coerce_optional_payouts(getattr(newest, "tier_payouts", None))
+        if tier_payouts is None:
+            tier_payouts = self._coerce_optional_payouts(getattr(latest, "tier_payouts", None))
 
         buffer = StringIO()
-        serialize_results_to_csv([latest], buffer)
+        serialize_results_to_csv(results, buffer)
         csv_text = buffer.getvalue()
 
         target_uri = command.output_path or self._build_default_output_uri(lottery_type)
@@ -54,23 +73,118 @@ class FetchLotoResultsUseCase:
         )
 
         if command.publish_import_message and self.publisher is not None:
-            payload = {
+            payload: dict[str, Any] = {
                 "execution_id": execution_id,
                 "lottery_type": lottery_type,
                 "gcs_uri": target_uri,
-                "draw_no": latest.draw_no,
-                "draw_date": latest.draw_date,
+                "draw_no": newest.draw_no,
+                "draw_date": newest.draw_date,
             }
+            if carryover_amount is not None:
+                payload["carryover_amount"] = carryover_amount
+            if tier_payouts is not None:
+                payload["tier_payouts"] = tier_payouts
             self._publish(payload)
 
         return FetchLotoResultsOutput(
             execution_id=execution_id,
             lottery_type=lottery_type,
-            result_count=1,
+            result_count=len(results),
             output_uri=output_uri,
-            draw_no=latest.draw_no,
-            draw_date=latest.draw_date,
+            draw_no=newest.draw_no,
+            draw_date=newest.draw_date,
+            carryover_amount=carryover_amount,
+            tier_payouts=tier_payouts,
         )
+
+    def _collect_with_catchup(
+        self,
+        *,
+        lottery_type: str,
+        latest: Any,
+        catchup_days: int,
+    ) -> list[Any]:
+        merged: dict[int, Any] = {int(latest.draw_no): latest}
+        if catchup_days <= 0:
+            return [latest]
+
+        fetch_history = getattr(self.loto_client, "fetch_history", None)
+        if not callable(fetch_history):
+            return [latest]
+
+        anchor_date = self._parse_date(latest.draw_date)
+        if anchor_date is None:
+            return [latest]
+
+        try:
+            recent = fetch_history(
+                lottery_type=lottery_type,
+                start_date=anchor_date - timedelta(days=catchup_days),
+                end_date=anchor_date,
+            )
+            if isinstance(recent, list):
+                for item in recent:
+                    draw_no = getattr(item, "draw_no", None)
+                    if not isinstance(draw_no, int):
+                        continue
+                    if draw_no not in merged:
+                        merged[draw_no] = item
+                    else:
+                        # /lastresults/ 側にキャリーオーバーや実配当が無い場合、
+                        # 月別ページの同回号から補完する。
+                        existing = merged[draw_no]
+                        existing_co = self._coerce_optional_int(getattr(existing, "carryover_amount", None))
+                        item_co = self._coerce_optional_int(getattr(item, "carryover_amount", None))
+                        existing_po = self._coerce_optional_payouts(getattr(existing, "tier_payouts", None))
+                        item_po = self._coerce_optional_payouts(getattr(item, "tier_payouts", None))
+                        if is_dataclass(existing) and (
+                            (existing_co is None and item_co is not None)
+                            or (existing_po is None and item_po is not None)
+                        ):
+                            merged[draw_no] = replace(
+                                existing,
+                                carryover_amount=existing_co if existing_co is not None else item_co,
+                                tier_payouts=existing_po if existing_po is not None else item_po,
+                            )
+        except Exception as exc:
+            logger.warning(
+                "Catch-up history fetch skipped due to error. lottery_type=%s error=%s",
+                lottery_type,
+                exc,
+            )
+
+        return sorted(merged.values(), key=lambda item: int(item.draw_no))
+
+    def _parse_date(self, raw: Any) -> date | None:
+        if isinstance(raw, date):
+            return raw
+        text = str(raw or "").strip()
+        for fmt in ("%Y-%m-%d", "%Y%m%d", "%Y/%m/%d"):
+            try:
+                return datetime.strptime(text, fmt).date()
+            except ValueError:
+                continue
+        return None
+
+    def _coerce_optional_int(self, value: Any) -> int | None:
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value
+        try:
+            return int(str(value))
+        except (TypeError, ValueError):
+            return None
+
+    def _coerce_optional_payouts(self, value: Any) -> dict[str, int] | None:
+        if not isinstance(value, dict) or not value:
+            return None
+        cleaned: dict[str, int] = {}
+        for k, v in value.items():
+            coerced = self._coerce_optional_int(v)
+            if coerced is not None and coerced >= 0:
+                cleaned[str(k)] = coerced
+        return cleaned or None
 
     def _publish(self, payload: dict[str, Any]) -> None:
         # publisher 実装差分を吸収しておくと、local の noop 実装と

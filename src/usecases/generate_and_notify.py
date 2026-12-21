@@ -1,12 +1,37 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from itertools import combinations
 from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from src.domain.drift_monitor import evaluate_draw_uniformity_drift
+from src.domain.evaluation import (
+    format_carryover_notice,
+    format_evaluation_feedback,
+    resolve_dynamic_prediction_count,
+)
 from src.domain.prediction import generate_predictions
-from src.domain.score_optimizer import optimize_score_weights
-from src.domain.statistics import calculate_bonus_number_scores, calculate_number_scores
+from src.domain.score_optimizer import OptimizerResult, optimize_score_weights
+from src.domain.statistics import (
+    ScoreWeights,
+    calculate_bonus_number_scores,
+    calculate_number_scores,
+)
+
+# これらの戦略は ScoreWeights の小規模10回グリッドサーチを使用しないため、
+# 無駄な計算と過学習を回避する。
+_SKIP_WEIGHT_OPTIMIZER_STRATEGIES = {
+    "disjoint_ev_v1",
+    "wheel_ev_v1",
+    "uniform_random",
+    "disjoint_random",
+    "mixed_v3",
+    "mixed_v2",
+    "mixed_v2_tuned",
+    "mixed_loto6",
+    "high_tier_v1",
+}
 
 
 class GenerateAndNotifyUseCase:
@@ -15,22 +40,10 @@ class GenerateAndNotifyUseCase:
 
     【役割】
     - BigQuery（または LocalRepository）から当せん履歴を取得
-    - 統計分析と最適化により出現頻度スコアを計算
-    - 重み付きランダム抽選により予想番号を生成
-    - LINE で通知 / BigQuery に結果を保存
-
-    【層の設計】
-    - Domain（ドメイン層）に依存：純粋な統計・予想ロジックのみ使用
-    - Infrastructure（インフラ層）に依存：リポジトリ、LINE クライアント経由でアクセス
-    - 外部 API は直接呼ばない：インフラ層を経由して依存性注入で管理
-
-    【実行フロー】
-    1. 入力検証（lottery_type, prediction_count, history_limit）
-    2. 履歴取得（最新 N 件を BigQuery から取得）
-    3. スコア最適化（異なる重みで予想を生成し、精度を自動調整）
-    4. 予想生成（出現頻度スコアをもとに重み付きランダム抽選）
-    5. LINE 通知（生成結果をユーザーに通知）
-    6. 結果保存（監査・追跡用に BigQuery に保存）
+    - 指定戦略（デフォルト: disjoint_ev_v1）で予想番号を生成
+    - 同一回号への重複通知を冪等ガードで防止
+    - キャリーオーバー案内と前回結果フィードバックを含めて LINE で通知
+    - 監査・自動照合用に BigQuery へ結果を保存
     """
 
     def __init__(
@@ -57,6 +70,11 @@ class GenerateAndNotifyUseCase:
         latest_draw_date: str | None = None,
         strategy: str | None = None,
         seed: int | None = None,
+        carryover_amount: int | None = None,
+        allow_duplicate: bool = False,
+        dynamic_sizing_enabled: bool = False,
+        carryover_boost_count: int | None = None,
+        carryover_low_count: int | None = None,
     ) -> dict[str, object]:
         normalized_lottery_type = str(lottery_type).strip().lower()
         resolved_strategy = self._resolve_strategy(normalized_lottery_type, strategy)
@@ -79,23 +97,6 @@ class GenerateAndNotifyUseCase:
             raise ValueError(f"no history found for {normalized_lottery_type}")
 
         try:
-            draws = self._extract_draws(history_rows, normalized_lottery_type)
-
-            tuned = optimize_score_weights(
-                draws=draws,
-                lottery_type=normalized_lottery_type,
-                prediction_count=prediction_count,
-                backtest_rounds=min(20, max(8, len(draws) // 10)),
-                min_train_draws=min(80, max(40, history_limit // 2)),
-            )
-
-            number_scores = calculate_number_scores(draws, weights=tuned.weights)
-
-            bonus_scores = None
-            if normalized_lottery_type == "loto7":
-                bonus_draws = self._extract_bonus_draws(history_rows, normalized_lottery_type)
-                bonus_scores = calculate_bonus_number_scores(bonus_draws, weights=tuned.weights)
-
             resolved_draw_no = (
                 latest_draw_no
                 if latest_draw_no is not None
@@ -109,14 +110,88 @@ class GenerateAndNotifyUseCase:
                 else self._latest_draw_date(history_rows)
             )
 
+            # Phase 1: 同一回号への重複通知を防止する冪等チェック
+            if (
+                notify_enabled
+                and not allow_duplicate
+                and target_draw_no is not None
+                and hasattr(self.repository, "has_prediction_run")
+                and self.repository.has_prediction_run(normalized_lottery_type, target_draw_no)
+            ):
+                self.logger.info(
+                    "Skipped duplicate prediction notification. execution_id=%s "
+                    "lottery_type=%s target_draw_no=%s",
+                    execution_id,
+                    normalized_lottery_type,
+                    target_draw_no,
+                )
+                return {
+                    "execution_id": execution_id,
+                    "history_count": len(history_rows),
+                    "prediction_count": 0,
+                    "predictions": [],
+                    "message": "",
+                    "latest_draw_no": target_draw_no,
+                    "latest_draw_date": resolved_draw_date,
+                    "strategy": resolved_strategy,
+                    "seed": seed,
+                    "status": "SKIPPED_DUPLICATE",
+                    "skipped_as_duplicate": True,
+                    "message_sent": False,
+                }
+
+            draws = self._extract_draws(history_rows, normalized_lottery_type)
+            effective_prediction_count = resolve_dynamic_prediction_count(
+                lottery_type=normalized_lottery_type,
+                base_count=prediction_count,
+                carryover_amount=carryover_amount,
+                enabled=dynamic_sizing_enabled,
+                boost_count=carryover_boost_count,
+                low_count=carryover_low_count,
+            )
+
+            if resolved_strategy in _SKIP_WEIGHT_OPTIMIZER_STRATEGIES:
+                tuned = OptimizerResult(weights=ScoreWeights(), score=0.0, evaluated_rounds=0)
+            else:
+                tuned = optimize_score_weights(
+                    draws=draws,
+                    lottery_type=normalized_lottery_type,
+                    prediction_count=effective_prediction_count,
+                    backtest_rounds=min(20, max(8, len(draws) // 10)),
+                    min_train_draws=min(80, max(40, history_limit // 2)),
+                )
+
+            number_scores = calculate_number_scores(draws, weights=tuned.weights)
+
+            bonus_scores = None
+            if normalized_lottery_type == "loto7":
+                bonus_draws = self._extract_bonus_draws(history_rows, normalized_lottery_type)
+                bonus_scores = calculate_bonus_number_scores(bonus_draws, weights=tuned.weights)
+
+            # Phase 1: 回号ごとに決定論的かつ固有の乱数シードを確実に伝達する
+            resolved_seed = seed if seed is not None else (target_draw_no or 0)
+
             predictions = generate_predictions(
                 number_scores=number_scores,
                 lottery_type=normalized_lottery_type,
-                prediction_count=prediction_count,
+                prediction_count=effective_prediction_count,
                 strategy=resolved_strategy,
-                seed=seed,
+                seed=resolved_seed,
                 bonus_scores=bonus_scores,
                 history=draws,
+                target_draw=target_draw_no or 0,
+                history_limit=history_limit,
+            )
+
+            drift_report = evaluate_draw_uniformity_drift(
+                lottery_type=normalized_lottery_type,
+                draws=draws,
+            )
+
+            evaluation_summary = (
+                self.repository.fetch_evaluation_summary(normalized_lottery_type)
+                if hasattr(self.repository, "fetch_evaluation_summary")
+                else {}
             )
 
             message = self._build_message(
@@ -125,6 +200,9 @@ class GenerateAndNotifyUseCase:
                 history_count=len(history_rows),
                 predictions=predictions,
                 strategy=resolved_strategy,
+                carryover_amount=carryover_amount,
+                evaluation_summary=evaluation_summary,
+                drift_alert_text=drift_report.summary_text,
             )
 
             if notify_enabled:
@@ -142,7 +220,8 @@ class GenerateAndNotifyUseCase:
                 "latest_draw_no": target_draw_no,
                 "draw_date": resolved_draw_date,
                 "strategy": resolved_strategy,
-                "seed": seed,
+                "seed": resolved_seed,
+                "carryover_amount": carryover_amount,
                 "score_weights": {
                     "frequency": tuned.weights.frequency,
                     "recent": tuned.weights.recent,
@@ -156,13 +235,16 @@ class GenerateAndNotifyUseCase:
 
             self.logger.info(
                 "Generated predictions. execution_id=%s lottery_type=%s "
-                "history_limit=%s prediction_count=%s strategy=%s "
-                "optimizer_score=%.3f optimizer_rounds=%s",
+                "target_draw_no=%s history_limit=%s prediction_count=%s strategy=%s "
+                "seed=%s carryover=%s optimizer_score=%.3f optimizer_rounds=%s",
                 execution_id,
                 normalized_lottery_type,
+                target_draw_no,
                 history_limit,
                 len(predictions),
                 resolved_strategy,
+                resolved_seed,
+                carryover_amount,
                 tuned.score,
                 tuned.evaluated_rounds,
             )
@@ -176,7 +258,12 @@ class GenerateAndNotifyUseCase:
                 "latest_draw_no": target_draw_no,
                 "latest_draw_date": resolved_draw_date,
                 "strategy": resolved_strategy,
-                "seed": seed,
+                "seed": resolved_seed,
+                "carryover_amount": carryover_amount,
+                "drift_alert": drift_report.alert_triggered,
+                "drift_p_value": drift_report.p_value,
+                "skipped_as_duplicate": False,
+                "message_sent": notify_enabled,
                 "score_weights": {
                     "frequency": tuned.weights.frequency,
                     "recent": tuned.weights.recent,
@@ -203,14 +290,10 @@ class GenerateAndNotifyUseCase:
     def _resolve_strategy(self, lottery_type: str, strategy: str | None) -> str:
         if strategy:
             return str(strategy).strip().lower()
-        # LINE通知は検証済みのv3戦略をデフォルトにします。
-        # ただし手動指定されたstrategyは優先し、バックテストや比較実行の互換性を保ちます。
-        if lottery_type == "loto6":
-            return "mixed_v3"
-        if lottery_type == "loto7":
-            # 600〜682回の再評価ではmixed_v2が4等以上と5口coverageで優位でした。
-            # mixed_v3は共同最適化の再検証中のため、明示指定時だけ利用します。
-            return "mixed_v2"
+        # Phase 2: 5口合算の当選回率最大化（完全非重複Disjoint）＋パリミュチュエル
+        # 非人気EV最適化を行う disjoint_ev_v1 を LOTO6 / LOTO7 共通の標準戦略とする。
+        if lottery_type in {"loto6", "loto7"}:
+            return "disjoint_ev_v1"
         return "default"
 
     def _latest_draw_no(self, history_rows: list[dict[str, object]]) -> int | None:
@@ -306,9 +389,16 @@ class GenerateAndNotifyUseCase:
         history_count: int,
         predictions: list[list[int]],
         strategy: str,
+        carryover_amount: int | None = None,
+        evaluation_summary: dict[str, object] | None = None,
+        drift_alert_text: str | None = None,
     ) -> str:
         now_text = datetime.now(self._resolve_timezone()).strftime("%Y-%m-%d %H:%M:%S")
         draw_no_text = f"第{draw_no}回" if draw_no is not None else "回号不明"
+        max_number = 43 if lottery_type == "loto6" else 37
+        unique_count = len({num for ticket in predictions for num in ticket})
+        overlaps = [len(set(a) & set(b)) for a, b in combinations(predictions, 2)]
+        max_overlap = max(overlaps, default=0)
 
         lines = [
             f"{lottery_type.upper()} 予想",
@@ -317,11 +407,24 @@ class GenerateAndNotifyUseCase:
             f"対象履歴: 直近{history_count}件",
             f"予想口数: {len(predictions)}口",
             f"戦略: {strategy}",
-            "",
+            f"カバー数字: {unique_count}/{max_number}個（最大口間重複: {max_overlap}）",
         ]
+
+        carryover_line = format_carryover_notice(lottery_type, carryover_amount)
+        if carryover_line:
+            lines.append(carryover_line)
+        if drift_alert_text:
+            lines.append(drift_alert_text)
+
+        lines.append("")
 
         for index, numbers in enumerate(predictions, start=1):
             lines.append(f"{index}口目: {' '.join(str(number) for number in numbers)}")
+
+        feedback_lines = format_evaluation_feedback(evaluation_summary)
+        if feedback_lines:
+            lines.append("")
+            lines.extend(feedback_lines)
 
         return "\n".join(lines)
 

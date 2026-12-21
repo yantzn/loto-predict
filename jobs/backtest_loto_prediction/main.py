@@ -7,7 +7,9 @@ from __future__ import annotations
 # reference metrics for strategy/profile/history_limit/seed comparisons.
 import argparse
 import json
+import math
 import os
+import random
 import sys
 from itertools import combinations
 from pathlib import Path
@@ -16,6 +18,7 @@ from typing import Any
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(PROJECT_ROOT))
 
+from src.domain.evaluation import theoretical_independent_run_win_prob
 from src.domain.prediction import generate_predictions
 from src.domain.scorers.pair_cooccurrence import PairConfig
 from src.domain.statistics import (
@@ -23,6 +26,7 @@ from src.domain.statistics import (
     calculate_bonus_number_scores,
     calculate_main_number_scores,
 )
+from src.domain.strategies.disjoint_ev import score_portfolio_anti_popularity
 from src.domain.strategies.ema_recency import EmaRecencyConfig
 from src.domain.strategies.mixed_loto6 import (
     MIXED_LOTO6_PROFILES,
@@ -640,7 +644,13 @@ def _evaluate_once(
             best_prize = prize
             best_near_miss_score = near_miss_score
 
-        if lottery_type == "loto7":
+        if strategy == "disjoint_ev_v1":
+            profile_name = f"disjoint_ev_ticket_{ticket_no}"
+        elif strategy == "wheel_ev_v1":
+            profile_name = f"wheel_ev_ticket_{ticket_no}"
+        elif strategy in {"uniform_random", "disjoint_random"}:
+            profile_name = f"{strategy}_ticket_{ticket_no}"
+        elif lottery_type == "loto7":
             if strategy == "mixed_v3":
                 profile_name = LOTO7_PROFILE_BY_TICKET_NO_MIXED_V3.get(ticket_no, f"lane_{ticket_no}")
             elif strategy == "high_tier_v1":
@@ -692,22 +702,19 @@ def _evaluate_once(
         )
 
     avg_pairwise_jaccard, avg_pairwise_overlap, unique_number_coverage = _compute_diversity_metrics(predictions)
+    anti_popularity_score = score_portfolio_anti_popularity(
+        predictions,
+        lottery_type=lottery_type,
+        latest_draw=set(main_draws[0]) if main_draws else None,
+    )
 
     prize_counts: dict[str, int] = {}
     for ticket in tickets:
         prize = ticket["prize"]
         prize_counts[prize] = prize_counts.get(prize, 0) + 1
 
-    if lottery_type == "loto7":
-        prize_table = prize_table_for_draw(lottery_type, target_draw_no)
-        ev_metrics = compute_expected_value(prize_counts, prize_table)
-    else:
-        ev_metrics = {
-            "expected_value_sum": 0.0,
-            "expected_value_per_ticket": 0.0,
-            "roi_proxy": 0.0,
-            "prize_table_version": "unsupported",
-        }
+    prize_table = prize_table_for_draw(lottery_type, target_draw_no)
+    ev_metrics = compute_expected_value(prize_counts, prize_table)
 
     return {
         "lottery_type": lottery_type,
@@ -730,6 +737,7 @@ def _evaluate_once(
         "avg_pairwise_jaccard": round(avg_pairwise_jaccard, 4),
         "avg_pairwise_overlap": round(avg_pairwise_overlap, 4),
         "unique_number_coverage": unique_number_coverage,
+        "anti_popularity_score": anti_popularity_score,
         "expected_value_sum": ev_metrics["expected_value_sum"],
         "expected_value_per_ticket": ev_metrics["expected_value_per_ticket"],
         "roi_proxy": ev_metrics["roi_proxy"],
@@ -990,6 +998,34 @@ def _print_hit_examples(results: list[dict[str, Any]]) -> None:
         )
 
 
+def _clustered_win_rate_bootstrap(
+    results: list[dict[str, Any]],
+    n_boot: int = 1000,
+) -> dict[str, float]:
+    """回号単位でクラスタ化したブートストラップ95%信頼区間を算出する（seed水増し防止）。"""
+    by_draw: dict[int, list[float]] = {}
+    for result in results:
+        won = 1.0 if any(t.get("prize") != "該当なし" for t in result.get("tickets", [])) else 0.0
+        by_draw.setdefault(int(result["target_draw_no"]), []).append(won)
+
+    draw_means = [sum(vals) / len(vals) for vals in by_draw.values()]
+    if not draw_means:
+        return {"mean": 0.0, "ci95_low": 0.0, "ci95_high": 0.0}
+
+    rng = random.Random(0)
+    samples: list[float] = []
+    n_draws = len(draw_means)
+    for _ in range(n_boot):
+        picked = [rng.choice(draw_means) for _ in range(n_draws)]
+        samples.append(sum(picked) / n_draws)
+    samples.sort()
+    return {
+        "mean": round(sum(draw_means) / n_draws, 6),
+        "ci95_low": round(samples[int(0.025 * len(samples))], 6),
+        "ci95_high": round(samples[min(len(samples) - 1, int(0.975 * len(samples)))], 6),
+    }
+
+
 def _print_batch_summary(results: list[dict[str, Any]]) -> None:
     """複数 draw/history/seed のバッチ実行結果を統計的に集計・表示"""
     total_runs = len(results)
@@ -998,12 +1034,62 @@ def _print_batch_summary(results: list[dict[str, Any]]) -> None:
 
     first_count = sum(1 for result in results if result["first_prize_found"])
     second_count = sum(1 for result in results if result["second_prize_found"])
+    winning_runs = sum(
+        1 for result in results if any(t.get("prize") != "該当なし" for t in result["tickets"])
+    )
+    unique_draws = len({int(result["target_draw_no"]) for result in results})
+    lottery_type = str(results[0].get("lottery_type", "loto7")) if results else "loto7"
+    ticket_count = int(results[0].get("prediction_count", 5)) if results else 5
+    theo_win_rate = theoretical_independent_run_win_prob(lottery_type, ticket_count)
+    win_rate = winning_runs / total_runs if total_runs else 0.0
+    draw_ci = _clustered_win_rate_bootstrap(results)
+    se_draws = (
+        math.sqrt(theo_win_rate * (1.0 - theo_win_rate) / unique_draws)
+        if unique_draws > 0
+        else 0.0
+    )
+    z_vs_uniform = (draw_ci["mean"] - theo_win_rate) / se_draws if se_draws > 0 else 0.0
+    avg_cov = (
+        sum(float(result.get("unique_number_coverage", 0)) for result in results) / total_runs
+        if total_runs
+        else 0.0
+    )
+    avg_overlap = (
+        sum(float(result.get("avg_pairwise_overlap", 0.0)) for result in results) / total_runs
+        if total_runs
+        else 0.0
+    )
+    avg_anti_pop = (
+        sum(float(result.get("anti_popularity_score", 0.0)) for result in results) / total_runs
+        if total_runs
+        else 0.0
+    )
 
     print("=" * 120)
     print("BATCH SUMMARY")
     print("=" * 120)
     print(f"total_runs: {total_runs}")
+    print(f"unique_target_draws: {unique_draws}")
     print(f"total_tickets: {total_tickets}")
+    print(f"winning_runs: {winning_runs} ({win_rate * 100:.2f}%)")
+    print(
+        f"draw_clustered_win_rate_95ci: {draw_ci['mean'] * 100:.2f}% "
+        f"[{draw_ci['ci95_low'] * 100:.2f}%, {draw_ci['ci95_high'] * 100:.2f}%]"
+    )
+    print(
+        f"theoretical_uniform_win_rate: {theo_win_rate * 100:.2f}% "
+        f"(z_vs_uniform={z_vs_uniform:+.2f})"
+    )
+    print(
+        f"avg_unique_coverage: {avg_cov:.2f} | "
+        f"avg_pairwise_overlap: {avg_overlap:.3f} | "
+        f"avg_anti_popularity_score: {avg_anti_pop:.4f}"
+    )
+    if unique_draws < 50:
+        print(
+            f"WARNING: unique_target_draws={unique_draws} < 50. "
+            "Small draw counts cannot establish statistical significance even with many seeds."
+        )
     print(f"first_prize_runs: {first_count}")
     print(f"second_prize_runs: {second_count}")
     print(f"second_prize_rate_by_run: {second_count / total_runs:.8f}" if total_runs else "0")
@@ -1289,12 +1375,17 @@ def main() -> None:
             "mixed_v3",
             "high_tier_v1",
             "triple_weighted",
+            "disjoint_ev_v1",
+            "wheel_ev_v1",
+            "uniform_random",
+            "disjoint_random",
         ],
-        default="mixed",
+        default="disjoint_ev_v1",
         help=(
-            "Prediction strategy to use. Available: default, mixed, mixed_loto6, "
-            "mixed_v2, mixed_v2_tuned (experimental), mixed_v3, "
-            "high_tier_v1 (experimental), triple_weighted"
+            "Prediction strategy to use. Available: disjoint_ev_v1 (default), "
+            "wheel_ev_v1, uniform_random (baseline), disjoint_random (baseline), "
+            "default, mixed, mixed_loto6, mixed_v2, mixed_v2_tuned, mixed_v3, "
+            "high_tier_v1, triple_weighted"
         ),
     )
 

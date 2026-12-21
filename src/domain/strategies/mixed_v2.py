@@ -553,9 +553,10 @@ class MixedStrategyV2:
                 bonus_score_map=bonus_score_map,
                 history=list(history),
                 seen=seen,
+                existing_tickets=list(selected),
                 slot_index=slot_index,
             )
-            seen.add(tuple(ticket))
+            seen.add(tuple(sorted(ticket)))
             selected.append(ticket)
 
         return selected
@@ -569,6 +570,7 @@ class MixedStrategyV2:
         bonus_score_map: dict[int, float],
         history: list[Draw],
         seen: set[tuple[int, ...]],
+        existing_tickets: list[list[int]],
         slot_index: int,
     ) -> list[int]:
         strategy = slot.strategy
@@ -615,7 +617,7 @@ class MixedStrategyV2:
             return self._generate_pair_weighted_ticket(
                 main_score_map=main_score_map,
                 history=history,
-                existing_tickets=[list(ticket) for ticket in [*seen]],
+                existing_tickets=existing_tickets,
                 rng=rng,
             )
 
@@ -635,7 +637,7 @@ class MixedStrategyV2:
                 main_score_map=main_score_map,
                 bonus_score_map=bonus_score_map,
                 history=history,
-                existing_tickets=[list(ticket) for ticket in [*seen]],
+                existing_tickets=existing_tickets,
                 rng=rng,
             )
 
@@ -651,6 +653,9 @@ class MixedStrategyV2:
     ) -> list[int]:
         selected: list[int] = []
         usage_penalty: dict[int, int] = {}
+        for existing in existing_tickets:
+            for number in existing:
+                usage_penalty[number] = usage_penalty.get(number, 0) + 1
         candidate_pool = list(range(1, 38))
 
         while len(selected) < 7:
@@ -684,10 +689,9 @@ class MixedStrategyV2:
             selected.append(chosen)
 
         ticket = sorted(selected, key=lambda number: (-main_score_map.get(number, 0.0), number))
-        if ticket in existing_tickets:
+        existing_keys = {tuple(sorted(existing)) for existing in existing_tickets}
+        if tuple(sorted(ticket)) in existing_keys:
             ticket = sorted(rng.sample(candidate_pool, 7), key=lambda number: (-main_score_map.get(number, 0.0), number))
-        for number in ticket:
-            usage_penalty[number] = usage_penalty.get(number, 0) + 1
         return ticket
 
     def _generate_diverse_explore_ticket(
@@ -731,8 +735,9 @@ class MixedStrategyV2:
 
         best_ticket = None
         best_score = -1.0
+        existing_keys = {tuple(sorted(existing)) for existing in existing_tickets}
         for candidate in candidate_pool:
-            if candidate in existing_tickets:
+            if tuple(sorted(candidate)) in existing_keys:
                 continue
             similarity_scores = [1.0 - _jaccard_similarity(candidate, existing) for existing in existing_tickets] if existing_tickets else [1.0]
             distance = mean(similarity_scores) if similarity_scores else 1.0

@@ -12,6 +12,8 @@ class LotoResult:
     main_numbers: list[int]
     bonus_numbers: list[int]
     source_url: str = ""
+    carryover_amount: int | None = None
+    tier_payouts: dict[str, int] | None = None
 
     def validate(self) -> None:
         normalized_type = self.lottery_type.strip().lower()
@@ -40,6 +42,12 @@ class LotoResult:
             raise ValueError(f"duplicate main numbers: {self.main_numbers}")
         if len(set(numbers)) != len(numbers):
             raise ValueError(f"duplicate number detected: {numbers}")
+        if self.carryover_amount is not None and self.carryover_amount < 0:
+            raise ValueError(f"carryover_amount must be >= 0: {self.carryover_amount}")
+        if self.tier_payouts is not None:
+            for tier, amount in self.tier_payouts.items():
+                if int(amount) < 0:
+                    raise ValueError(f"tier_payouts must be >= 0: {tier}={amount}")
 
         datetime.strptime(self.draw_date, "%Y-%m-%d")
 

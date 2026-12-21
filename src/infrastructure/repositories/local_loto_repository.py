@@ -12,6 +12,7 @@ class LocalLotoRepository:
         table_loto6: str,
         table_loto7: str,
         prediction_runs_table: str,
+        prediction_evaluations_table: str = "prediction_evaluations",
     ) -> None:
         self.base_path = Path(base_path)
         self.imported_dir = self.base_path / "imported"
@@ -20,6 +21,7 @@ class LocalLotoRepository:
         self.table_loto6 = table_loto6
         self.table_loto7 = table_loto7
         self.prediction_runs_table = prediction_runs_table
+        self.prediction_evaluations_table = prediction_evaluations_table
 
     def _history_path(self, lottery_type: str) -> Path:
         normalized = str(lottery_type).strip().lower()
@@ -31,6 +33,12 @@ class LocalLotoRepository:
 
     def _prediction_runs_path(self) -> Path:
         return self.imported_dir / f"{self.prediction_runs_table}.jsonl"
+
+    def _prediction_evaluations_path(self) -> Path:
+        return self.imported_dir / f"{self.prediction_evaluations_table}.jsonl"
+
+    def _draw_payouts_path(self) -> Path:
+        return self.imported_dir / "draw_payouts.jsonl"
 
     def import_rows(self, lottery_type: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
         path = self._history_path(lottery_type)
@@ -119,3 +127,131 @@ class LocalLotoRepository:
         path = self._prediction_runs_path()
         with path.open("a", encoding="utf-8") as file_obj:
             file_obj.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+    def _load_jsonl(self, path: Path) -> list[dict[str, Any]]:
+        if not path.exists():
+            return []
+        rows: list[dict[str, Any]] = []
+        with path.open("r", encoding="utf-8") as file_obj:
+            for line in file_obj:
+                text = line.strip()
+                if not text:
+                    continue
+                rows.append(json.loads(text))
+        return rows
+
+    def has_prediction_run(self, lottery_type: str, draw_no: int) -> bool:
+        normalized = str(lottery_type).strip().lower()
+        target_draw = int(draw_no)
+        for row in self._load_jsonl(self._prediction_runs_path()):
+            if str(row.get("lottery_type") or "").strip().lower() != normalized:
+                continue
+            row_draw = row.get("latest_draw_no") if row.get("latest_draw_no") is not None else row.get("draw_no")
+            if row_draw is None or int(row_draw) != target_draw:
+                continue
+            if str(row.get("status") or "").upper() == "SUCCESS" or row.get("message_sent") is True:
+                return True
+        return False
+
+    def fetch_prediction_runs_for_draw(
+        self,
+        lottery_type: str,
+        draw_no: int,
+    ) -> list[dict[str, Any]]:
+        normalized = str(lottery_type).strip().lower()
+        target_draw = int(draw_no)
+        runs: list[dict[str, Any]] = []
+        for row in self._load_jsonl(self._prediction_runs_path()):
+            if str(row.get("lottery_type") or "").strip().lower() != normalized:
+                continue
+            row_draw = row.get("latest_draw_no") if row.get("latest_draw_no") is not None else row.get("draw_no")
+            if row_draw is None or int(row_draw) != target_draw:
+                continue
+            tickets = row.get("predictions") or []
+            if not tickets:
+                continue
+            runs.append(
+                {
+                    "execution_id": str(row.get("execution_id") or ""),
+                    "lottery_type": normalized,
+                    "draw_no": target_draw,
+                    "draw_date": str(row.get("draw_date") or ""),
+                    "strategy": row.get("strategy"),
+                    "tickets": [[int(n) for n in t] for t in tickets],
+                }
+            )
+        return runs
+
+    def save_draw_payout(self, record: dict[str, Any]) -> bool:
+        path = self._draw_payouts_path()
+        normalized = str(record.get("lottery_type") or "").strip().lower()
+        draw_no = int(record["draw_no"])
+        for existing in self._load_jsonl(path):
+            if (
+                str(existing.get("lottery_type") or "").strip().lower() == normalized
+                and int(existing.get("draw_no") or -1) == draw_no
+            ):
+                return False
+        with path.open("a", encoding="utf-8") as file_obj:
+            file_obj.write(json.dumps(record, ensure_ascii=False) + "\n")
+        return True
+
+    def fetch_recent_draw_payouts(self, lottery_type: str, limit: int = 200) -> list[dict[str, Any]]:
+        normalized = str(lottery_type).strip().lower()
+        rows = [
+            row
+            for row in self._load_jsonl(self._draw_payouts_path())
+            if str(row.get("lottery_type") or "").strip().lower() == normalized
+        ]
+        rows.sort(key=lambda row: int(row.get("draw_no") or 0), reverse=True)
+        return rows[:limit]
+
+    def save_prediction_evaluation(self, evaluation: dict[str, Any]) -> bool:
+        path = self._prediction_evaluations_path()
+        normalized = str(evaluation.get("lottery_type") or "").strip().lower()
+        draw_no = int(evaluation["draw_no"])
+        execution_id = str(evaluation["execution_id"])
+
+        for existing in self._load_jsonl(path):
+            if (
+                str(existing.get("lottery_type") or "").strip().lower() == normalized
+                and int(existing.get("draw_no") or -1) == draw_no
+                and str(existing.get("execution_id") or "") == execution_id
+            ):
+                return False
+
+        with path.open("a", encoding="utf-8") as file_obj:
+            file_obj.write(json.dumps(evaluation, ensure_ascii=False) + "\n")
+        return True
+
+    def fetch_evaluation_summary(
+        self,
+        lottery_type: str,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        normalized = str(lottery_type).strip().lower()
+        rows = [
+            row
+            for row in self._load_jsonl(self._prediction_evaluations_path())
+            if str(row.get("lottery_type") or "").strip().lower() == normalized
+        ]
+        if not rows:
+            return {}
+        rows.sort(
+            key=lambda row: (int(row.get("draw_no") or 0), str(row.get("evaluated_at") or "")),
+            reverse=True,
+        )
+        rows = rows[:limit]
+        total_runs = len(rows)
+        winning_runs = sum(1 for row in rows if int(row.get("winning_ticket_count") or 0) > 0)
+        total_cost = sum(int(row.get("total_cost") or 0) for row in rows)
+        total_payout = sum(int(row.get("estimated_payout") or 0) for row in rows)
+        return {
+            "latest": rows[0],
+            "total_runs": total_runs,
+            "winning_runs": winning_runs,
+            "win_rate": winning_runs / total_runs if total_runs > 0 else 0.0,
+            "total_cost": total_cost,
+            "total_payout": total_payout,
+            "roi": total_payout / total_cost if total_cost > 0 else 0.0,
+        }
