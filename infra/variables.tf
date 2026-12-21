@@ -94,6 +94,48 @@ variable "history_limit_loto7" {
   default     = 100
 }
 
+variable "prediction_strategy_loto6" {
+  description = "Default prediction strategy for LOTO6 notifications"
+  type        = string
+  default     = "disjoint_ev_v1"
+}
+
+variable "prediction_strategy_loto7" {
+  description = "Default prediction strategy for LOTO7 notifications"
+  type        = string
+  default     = "disjoint_ev_v1"
+}
+
+variable "dynamic_sizing_enabled" {
+  description = "Enable carryover-responsive dynamic prediction count sizing"
+  type        = bool
+  default     = false
+}
+
+variable "carryover_boost_count_loto6" {
+  description = "LOTO6 prediction count on high-carryover draws when dynamic sizing is enabled (7 = 42/43 disjoint)"
+  type        = number
+  default     = 7
+}
+
+variable "carryover_boost_count_loto7" {
+  description = "LOTO7 prediction count on high-carryover draws when dynamic sizing is enabled"
+  type        = number
+  default     = 5
+}
+
+variable "carryover_low_count_loto6" {
+  description = "LOTO6 prediction count on zero-carryover draws when dynamic sizing is enabled"
+  type        = number
+  default     = 3
+}
+
+variable "carryover_low_count_loto7" {
+  description = "LOTO7 prediction count on zero-carryover draws when dynamic sizing is enabled"
+  type        = number
+  default     = 3
+}
+
 variable "line_channel_access_token_secret_id" {
   description = "Existing Secret Manager secret ID for LINE channel access token"
   type        = string
@@ -123,15 +165,15 @@ variable "scheduler_time_zone" {
 }
 
 variable "fetch_loto6_cron" {
-  description = "Cron expression for LOTO6 fetch job"
+  description = "Cron expression for LOTO6 fetch job (primary 21:05 JST + idempotent retry 21:35 JST)"
   type        = string
-  default     = "5 19 * * 1,4"
+  default     = "5,35 21 * * 1,4"
 }
 
 variable "fetch_loto7_cron" {
-  description = "Cron expression for LOTO7 fetch job"
+  description = "Cron expression for LOTO7 fetch job (primary 21:05 JST + idempotent retry 21:35 JST)"
   type        = string
-  default     = "5 19 * * 5"
+  default     = "5,35 21 * * 5"
 }
 
 variable "raw_bucket_name" {

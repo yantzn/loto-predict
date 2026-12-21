@@ -3,8 +3,8 @@ from __future__ import annotations
 import logging
 import re
 import time
-from dataclasses import dataclass
-from datetime import date, datetime
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta
 from typing import Iterable
 
 import requests
@@ -76,6 +76,86 @@ class RakutenLotoClient:
             )
             raise
 
+    def fetch_recent_results(
+        self,
+        lottery_type: str,
+        lookback_days: int = 35,
+        reference_date: date | None = None,
+    ) -> list[LotoResult]:
+        """最新回に加え、直近一定期間の月別ページから取りこぼし回号をまとめて取得する。"""
+        normalized = self._normalize_lottery_type(lottery_type)
+        latest = self.fetch_latest_result(normalized)
+        merged: dict[int, LotoResult] = {latest.draw_no: latest}
+
+        if lookback_days > 0:
+            anchor = reference_date or self._coerce_date(latest.draw_date)
+            start = anchor - timedelta(days=lookback_days)
+            try:
+                recent_history = self.fetch_history(
+                    lottery_type=normalized,
+                    start_date=start,
+                    end_date=anchor,
+                )
+                for item in recent_history:
+                    if item.draw_no == latest.draw_no:
+                        new_carryover = (
+                            latest.carryover_amount
+                            if latest.carryover_amount is not None
+                            else item.carryover_amount
+                        )
+                        new_payouts = (
+                            latest.tier_payouts
+                            if latest.tier_payouts is not None
+                            else item.tier_payouts
+                        )
+                        if (
+                            new_carryover != latest.carryover_amount
+                            or new_payouts != latest.tier_payouts
+                        ):
+                            merged[item.draw_no] = replace(
+                                latest,
+                                carryover_amount=new_carryover,
+                                tier_payouts=new_payouts,
+                            )
+                        continue
+                    merged[item.draw_no] = item
+            except Exception as exc:
+                logger.warning(
+                    "Catch-up monthly fetch failed; continuing with latest result only. "
+                    "lottery_type=%s error=%s",
+                    normalized,
+                    exc,
+                )
+
+        return sorted(merged.values(), key=lambda result: result.draw_no)
+
+    def _extract_carryover_amount(self, text: str) -> int | None:
+        normalized = self._normalize_page_text(text)
+        match = re.search(
+            r"キャリーオーバー(?:額|金額)?\s*[:：]?\s*([0-9,]+)\s*円",
+            normalized,
+        )
+        if match is not None:
+            return int(match.group(1).replace(",", ""))
+        if re.search(r"キャリーオーバー(?:額|金額)?\s*[:：]?\s*(?:なし|無し|該当なし|-)", normalized):
+            return 0
+        return None
+
+    def _extract_tier_payouts(self, text: str, lottery_type: str) -> dict[str, int] | None:
+        """等級別の実当選金（円）を抽出し、実配当評価および人気度学習に利用する。"""
+        normalized = self._normalize_page_text(text)
+        max_tier = 5 if lottery_type == "loto6" else 6
+        payouts: dict[str, int] = {}
+        for tier in range(1, max_tier + 1):
+            # 「4等 10,351口 8,400円」「4等: 8,400円」「4等\n10,351口\n8,400円」などに対応
+            pattern = re.compile(
+                rf"(?<!\d){tier}等\s*(?:[:：]|\s)*(?:[0-9,]+\s*口\s*)?(?:[:：]|\s)*([0-9,]+)\s*円"
+            )
+            match = pattern.search(normalized)
+            if match is not None:
+                payouts[f"{tier}等相当"] = int(match.group(1).replace(",", ""))
+        return payouts or None
+
     def _parse_latest_result_from_html(
         self,
         html: str,
@@ -86,6 +166,9 @@ class RakutenLotoClient:
         # monthly 側の抽出ロジックを無理に共通化すると、backfill 成功パターンを壊しやすい。
         soup = BeautifulSoup(html, "html.parser")
         rows = soup.find_all("tr")
+        page_text = soup.get_text("\n", strip=True)
+        page_carryover = self._extract_carryover_amount(page_text)
+        page_payouts = self._extract_tier_payouts(page_text, lottery_type)
 
         candidate_samples: list[str] = []
         unexpected_samples: list[str] = []
@@ -106,11 +189,25 @@ class RakutenLotoClient:
 
             parsed = self._parse_latest_row_text(row_text, lottery_type, source_url)
             if parsed is not None:
+                parsed = replace(
+                    parsed,
+                    carryover_amount=(
+                        parsed.carryover_amount
+                        if parsed.carryover_amount is not None
+                        else page_carryover
+                    ),
+                    tier_payouts=(
+                        parsed.tier_payouts
+                        if parsed.tier_payouts is not None
+                        else page_payouts
+                    ),
+                )
                 logger.info(
-                    "Latest parse succeeded. lottery_type=%s url=%s draw_no=%s candidates=%s",
+                    "Latest parse succeeded. lottery_type=%s url=%s draw_no=%s carryover=%s candidates=%s",
                     lottery_type,
                     source_url,
                     parsed.draw_no,
+                    parsed.carryover_amount,
                     candidate_samples,
                 )
                 return parsed
@@ -300,7 +397,8 @@ class RakutenLotoClient:
         )
 
         results: list[LotoResult] = []
-        for match in block_pattern.finditer(normalized):
+        matches = list(block_pattern.finditer(normalized))
+        for idx, match in enumerate(matches):
             main_numbers = self._extract_numbers(
                 match.group("main"),
                 expected_count=spec.pick_count,
@@ -313,6 +411,11 @@ class RakutenLotoClient:
             if main_numbers is None or bonus_numbers is None:
                 continue
 
+            section_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(normalized)
+            section_text = normalized[match.start() : section_end]
+            carryover_amount = self._extract_carryover_amount(section_text)
+            tier_payouts = self._extract_tier_payouts(section_text, lottery_type)
+
             result = LotoResult(
                 lottery_type=lottery_type,
                 draw_no=int(match.group("draw_no")),
@@ -320,6 +423,8 @@ class RakutenLotoClient:
                 main_numbers=main_numbers,
                 bonus_numbers=bonus_numbers,
                 source_url=source_url,
+                carryover_amount=carryover_amount,
+                tier_payouts=tier_payouts,
             )
             result.validate()
             results.append(result)

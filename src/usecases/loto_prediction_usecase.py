@@ -28,4 +28,8 @@ def generate_and_notify_prediction(lottery_type: str) -> dict[str, object]:
         prediction_count=settings.lottery.prediction_count,
         line_user_id=settings.line.user_id or "",
         notify_enabled=not use_dry_run,
+        strategy=settings.lottery.strategy_for(lottery_type),
+        dynamic_sizing_enabled=settings.lottery.dynamic_sizing_enabled,
+        carryover_boost_count=settings.lottery.carryover_boost_count_for(lottery_type),
+        carryover_low_count=settings.lottery.carryover_low_count_for(lottery_type),
     )

@@ -181,6 +181,10 @@ def generate_prediction_and_notify(event: Any, context: Any = None) -> dict[str,
 
         latest_draw_no = _coerce_optional_int(message.get("draw_no"))
         latest_draw_date = str(message.get("draw_date") or "").strip() or None
+        carryover_amount = _coerce_optional_int(message.get("carryover_amount"))
+        requested_strategy = str(message.get("strategy") or "").strip().lower() or None
+        if requested_strategy is None and hasattr(settings.lottery, "strategy_for"):
+            requested_strategy = settings.lottery.strategy_for(lottery_type)
 
         notify_enabled = bool(message.get("notify", not settings.is_local))
         usecase = _build_usecase(settings, notify_enabled)
@@ -190,11 +194,13 @@ def generate_prediction_and_notify(event: Any, context: Any = None) -> dict[str,
 
         logger.info(
             "generate_prediction_and_notify start. execution_id=%s lottery_type=%s "
-            "history_limit=%s prediction_count=%s",
+            "history_limit=%s prediction_count=%s strategy=%s carryover=%s",
             execution_id,
             lottery_type,
             history_limit,
             prediction_count,
+            requested_strategy,
+            carryover_amount,
         )
 
         result = usecase.execute(
@@ -206,6 +212,19 @@ def generate_prediction_and_notify(event: Any, context: Any = None) -> dict[str,
             execution_id=execution_id,
             latest_draw_no=latest_draw_no,
             latest_draw_date=latest_draw_date,
+            strategy=requested_strategy,
+            carryover_amount=carryover_amount,
+            dynamic_sizing_enabled=bool(getattr(settings.lottery, "dynamic_sizing_enabled", False)),
+            carryover_boost_count=(
+                settings.lottery.carryover_boost_count_for(lottery_type)
+                if hasattr(settings.lottery, "carryover_boost_count_for")
+                else None
+            ),
+            carryover_low_count=(
+                settings.lottery.carryover_low_count_for(lottery_type)
+                if hasattr(settings.lottery, "carryover_low_count_for")
+                else None
+            ),
         )
 
         _log_execution(
@@ -218,7 +237,9 @@ def generate_prediction_and_notify(event: Any, context: Any = None) -> dict[str,
                 f"draw_date={result.get('latest_draw_date')} "
                 f"history_count={result['history_count']} "
                 f"prediction_count={result['prediction_count']} "
-                f"message_sent={notify_enabled}"
+                f"strategy={result.get('strategy')} "
+                f"skipped_duplicate={result.get('skipped_as_duplicate', False)} "
+                f"message_sent={result.get('message_sent', notify_enabled)}"
             ),
         )
 

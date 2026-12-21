@@ -1,0 +1,19 @@
+[
+  { "name": "execution_id", "type": "STRING", "mode": "REQUIRED" },
+  { "name": "lottery_type", "type": "STRING", "mode": "REQUIRED" },
+  { "name": "draw_no", "type": "INT64", "mode": "REQUIRED" },
+  { "name": "draw_date", "type": "DATE", "mode": "NULLABLE" },
+  { "name": "strategy", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "payout_source", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "ticket_count", "type": "INT64", "mode": "REQUIRED" },
+  { "name": "winning_ticket_count", "type": "INT64", "mode": "REQUIRED" },
+  { "name": "best_main_match", "type": "INT64", "mode": "REQUIRED" },
+  { "name": "best_bonus_match", "type": "INT64", "mode": "REQUIRED" },
+  { "name": "best_prize", "type": "STRING", "mode": "REQUIRED" },
+  { "name": "total_cost", "type": "INT64", "mode": "REQUIRED" },
+  { "name": "estimated_payout", "type": "INT64", "mode": "REQUIRED" },
+  { "name": "roi", "type": "FLOAT64", "mode": "REQUIRED" },
+  { "name": "unique_coverage", "type": "INT64", "mode": "REQUIRED" },
+  { "name": "avg_pairwise_overlap", "type": "FLOAT64", "mode": "REQUIRED" },
+  { "name": "evaluated_at", "type": "TIMESTAMP", "mode": "REQUIRED" }
+]

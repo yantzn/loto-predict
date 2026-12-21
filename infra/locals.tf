@@ -14,9 +14,10 @@ locals {
   backfill_job_name = "backfill-loto-history"
 
   table_ids = {
-    loto6_history   = "loto6_history"
-    loto7_history   = "loto7_history"
-    prediction_runs = "prediction_runs"
-    execution_logs  = "execution_logs"
+    loto6_history          = "loto6_history"
+    loto7_history          = "loto7_history"
+    prediction_runs        = "prediction_runs"
+    prediction_evaluations = "prediction_evaluations"
+    execution_logs         = "execution_logs"
   }
 }

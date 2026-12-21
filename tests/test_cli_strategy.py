@@ -26,6 +26,10 @@ def test_cli_exposes_mixed_variants():
     assert "mixed_v3" in help_text
     assert "high_tier_v1" in help_text
     assert "triple_weighted" in help_text
+    assert "disjoint_ev_v1" in help_text
+    assert "wheel_ev_v1" in help_text
+    assert "uniform_random" in help_text
+    assert "disjoint_random" in help_text
     
     # Ensure invalid choice is rejected
     result_invalid = subprocess.run(

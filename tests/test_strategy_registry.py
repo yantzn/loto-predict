@@ -87,6 +87,28 @@ def test_registry_contains_mixed_variants():
         history=[[1, 2, 3, 4, 5, 6]] * 10,
     )
 
+    # Phase 2 & Phase 3 strategies for both loto6 and loto7
+    for strategy_name in ("disjoint_ev_v1", "wheel_ev_v1", "uniform_random", "disjoint_random"):
+        generate_predictions(
+            number_scores=[(i, 1.0) for i in range(1, 44)],
+            lottery_type="loto6",
+            prediction_count=5,
+            strategy=strategy_name,
+            seed=1,
+            target_draw=2166,
+            history=[[1, 2, 3, 4, 5, 6]] * 10,
+        )
+        generate_predictions(
+            number_scores=number_scores,
+            bonus_scores=bonus_scores,
+            lottery_type="loto7",
+            prediction_count=5,
+            strategy=strategy_name,
+            seed=1,
+            target_draw=709,
+            history=history,
+        )
+
 def test_unknown_strategy_fails_fast():
     number_scores = [(i, 1.0) for i in range(1, 38)]
     

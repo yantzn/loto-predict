@@ -67,12 +67,14 @@ def _fake_predictions(
     strategy="mixed",
     bonus_scores=None,
     history=None,
+    target_draw=0,
+    history_limit=0,
 ):
-    del number_scores, lottery_type, rng, seed, strategy, bonus_scores, history
+    del number_scores, lottery_type, rng, seed, strategy, bonus_scores, history, target_draw, history_limit
     return [[1, 2, 3, 4, 5, 6] for _ in range(prediction_count)]
 
 
-def test_execute_defaults_loto7_line_predictions_to_mixed_v2(monkeypatch) -> None:
+def test_execute_defaults_loto7_line_predictions_to_disjoint_ev_v1(monkeypatch) -> None:
     repo = _FakeRepository(_history_rows_loto7())
     line_client = _FakeLineClient()
     usecase = GenerateAndNotifyUseCase(repository=repo, line_client=line_client, logger=logging.getLogger(__name__))
@@ -80,7 +82,7 @@ def test_execute_defaults_loto7_line_predictions_to_mixed_v2(monkeypatch) -> Non
 
     def fake_loto7_predictions(**kwargs):
         captured.update(kwargs)
-        return [[1, 2, 3, 4, 5, 6, 7] for _ in range(kwargs["prediction_count"])]
+        return [[1, 2, 3, 4, 5, 6, 32] for _ in range(kwargs["prediction_count"])]
 
     monkeypatch.setattr("src.usecases.generate_and_notify.generate_predictions", fake_loto7_predictions)
 
@@ -93,13 +95,16 @@ def test_execute_defaults_loto7_line_predictions_to_mixed_v2(monkeypatch) -> Non
         execution_id="exec-loto7",
     )
 
-    assert captured["strategy"] == "mixed_v2"
-    assert result["strategy"] == "mixed_v2"
-    assert repo.saved_payloads[0]["strategy"] == "mixed_v2"
-    assert "戦略: mixed_v2" in line_client.messages[0][1]
+    assert captured["strategy"] == "disjoint_ev_v1"
+    assert captured["target_draw"] == 680
+    assert captured["history_limit"] == 100
+    assert captured["seed"] == 680
+    assert result["strategy"] == "disjoint_ev_v1"
+    assert repo.saved_payloads[0]["strategy"] == "disjoint_ev_v1"
+    assert "戦略: disjoint_ev_v1" in line_client.messages[0][1]
 
 
-def test_execute_defaults_loto6_line_predictions_to_mixed_v3(monkeypatch) -> None:
+def test_execute_defaults_loto6_line_predictions_to_disjoint_ev_v1(monkeypatch) -> None:
     repo = _FakeRepository(_history_rows_loto6())
     line_client = _FakeLineClient()
     usecase = GenerateAndNotifyUseCase(repository=repo, line_client=line_client, logger=logging.getLogger(__name__))
@@ -107,7 +112,7 @@ def test_execute_defaults_loto6_line_predictions_to_mixed_v3(monkeypatch) -> Non
 
     def fake_loto6_predictions(**kwargs):
         captured.update(kwargs)
-        return [[1, 2, 3, 4, 5, 6] for _ in range(kwargs["prediction_count"])]
+        return [[1, 2, 3, 4, 5, 36] for _ in range(kwargs["prediction_count"])]
 
     monkeypatch.setattr("src.usecases.generate_and_notify.generate_predictions", fake_loto6_predictions)
 
@@ -120,10 +125,39 @@ def test_execute_defaults_loto6_line_predictions_to_mixed_v3(monkeypatch) -> Non
         execution_id="exec-loto6",
     )
 
-    assert captured["strategy"] == "mixed_v3"
-    assert result["strategy"] == "mixed_v3"
-    assert repo.saved_payloads[0]["strategy"] == "mixed_v3"
-    assert "mixed_v3" in line_client.messages[0][1]
+    assert captured["strategy"] == "disjoint_ev_v1"
+    assert captured["target_draw"] == 1006
+    assert captured["history_limit"] == 5
+    assert captured["seed"] == 1006
+    assert result["strategy"] == "disjoint_ev_v1"
+    assert repo.saved_payloads[0]["strategy"] == "disjoint_ev_v1"
+    assert "disjoint_ev_v1" in line_client.messages[0][1]
+
+
+def test_execute_respects_explicit_legacy_strategy_override(monkeypatch) -> None:
+    repo = _FakeRepository(_history_rows_loto7())
+    line_client = _FakeLineClient()
+    usecase = GenerateAndNotifyUseCase(repository=repo, line_client=line_client, logger=logging.getLogger(__name__))
+    captured: dict[str, object] = {}
+
+    def fake_predictions(**kwargs):
+        captured.update(kwargs)
+        return [[1, 2, 3, 4, 5, 6, 7] for _ in range(kwargs["prediction_count"])]
+
+    monkeypatch.setattr("src.usecases.generate_and_notify.generate_predictions", fake_predictions)
+
+    result = usecase.execute(
+        lottery_type="loto7",
+        history_limit=100,
+        prediction_count=5,
+        line_user_id="user-1",
+        notify_enabled=True,
+        execution_id="exec-legacy",
+        strategy="mixed_v2",
+    )
+
+    assert captured["strategy"] == "mixed_v2"
+    assert result["strategy"] == "mixed_v2"
 
 
 def test_execute_generates_predictions_sends_line_and_saves_run(monkeypatch) -> None:

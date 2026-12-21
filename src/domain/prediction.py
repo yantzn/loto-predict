@@ -12,6 +12,13 @@ from src.domain.selection.diversity import (
     overlap_count,
     select_diverse_tickets,
 )
+from src.domain.strategies.disjoint_ev import (
+    DisjointEvStrategy,
+    build_default_disjoint_ev_config,
+    build_default_wheel_ev_config,
+    generate_disjoint_random_predictions,
+    generate_uniform_random_predictions,
+)
 from src.domain.strategies.ema_recency import EmaRecencyConfig, rank_ema_recency_candidates
 from src.domain.strategies.loto6_mixed_v3 import Loto6MixedV3Strategy, build_default_loto6_mixed_v3_config
 from src.domain.strategies.mixed_loto6 import MixedLoto6Strategy, build_default_mixed_loto6_config
@@ -1043,6 +1050,46 @@ def _generate_predictions_primitive(
             history_limit=history_limit,
         )
 
+    if normalized_strategy == "disjoint_ev_v1":
+        strategy_impl = DisjointEvStrategy(build_default_disjoint_ev_config())
+        return strategy_impl.generate_predictions(
+            lottery_type=normalized_lottery_type,
+            prediction_count=prediction_count,
+            seed=seed or 0,
+            history=history,
+            target_draw=target_draw,
+            history_limit=history_limit,
+        )
+
+    if normalized_strategy == "wheel_ev_v1":
+        strategy_impl = DisjointEvStrategy(build_default_wheel_ev_config())
+        return strategy_impl.generate_predictions(
+            lottery_type=normalized_lottery_type,
+            prediction_count=prediction_count,
+            seed=seed or 0,
+            history=history,
+            target_draw=target_draw,
+            history_limit=history_limit,
+        )
+
+    if normalized_strategy == "uniform_random":
+        return generate_uniform_random_predictions(
+            lottery_type=normalized_lottery_type,
+            prediction_count=prediction_count,
+            seed=seed or 0,
+            target_draw=target_draw,
+            history_limit=history_limit,
+        )
+
+    if normalized_strategy == "disjoint_random":
+        return generate_disjoint_random_predictions(
+            lottery_type=normalized_lottery_type,
+            prediction_count=prediction_count,
+            seed=seed or 0,
+            target_draw=target_draw,
+            history_limit=history_limit,
+        )
+
     if normalized_strategy == "triple_weighted":
         if normalized_lottery_type != "loto7":
             raise ValueError("triple_weighted is only supported for loto7")
@@ -1062,8 +1109,8 @@ def _generate_predictions_primitive(
     raise ValueError(
         f"Unknown strategy: {normalized_strategy}. Supported strategies are: "
         "default, mixed, mixed_loto6, mixed_v2, mixed_v2_tuned, mixed_v3, "
-        "high_tier_v1, pair_weighted, "
-        "ema_recency, triple_weighted."
+        "high_tier_v1, pair_weighted, ema_recency, triple_weighted, "
+        "disjoint_ev_v1, wheel_ev_v1, uniform_random, disjoint_random."
     )
 
 

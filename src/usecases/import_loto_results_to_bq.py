@@ -7,6 +7,7 @@ from datetime import datetime, date, timedelta
 from typing import Any
 import logging
 
+from src.domain.evaluation import evaluate_prediction_run
 from src.infrastructure.serializer.loto_csv import parse_csv_to_rows
 
 logger = logging.getLogger(__name__)
@@ -18,6 +19,9 @@ class ImportLotoResultsInput:
     gcs_uri: str
     publish_notify_message: bool = True
     execution_id: str | None = None
+    carryover_amount: int | None = None
+    tier_payouts: dict[str, int] | None = None
+    publish_only_when_inserted: bool = True
 
 
 @dataclass(frozen=True)
@@ -30,6 +34,9 @@ class ImportLotoResultsOutput:
     gcs_uri: str
     draw_no: int | None = None
     draw_date: str | None = None
+    notified: bool = False
+    evaluated_runs: int = 0
+    carryover_amount: int | None = None
 
 
 class ImportLotoResultsToBQUseCase:
@@ -91,16 +98,50 @@ class ImportLotoResultsToBQUseCase:
 
         skipped_count = len(filtered_rows) - inserted_count
         latest_row = max(filtered_rows, key=lambda row: int(row.get("draw_no") or 0))
+        latest_draw_no = int(latest_row["draw_no"]) if latest_row.get("draw_no") is not None else None
+        if inserted_count > 0 and command.tier_payouts and latest_draw_no is not None:
+            self._save_draw_payout_if_supported(
+                lottery_type=lottery_type,
+                latest_row=latest_row,
+                tier_payouts=command.tier_payouts,
+                carryover_amount=command.carryover_amount,
+            )
+        evaluated_runs = (
+            self._evaluate_inserted_draws(
+                lottery_type,
+                insert_rows,
+                latest_draw_no=latest_draw_no,
+                latest_tier_payouts=command.tier_payouts,
+            )
+            if inserted_count > 0
+            else 0
+        )
 
-        if command.publish_notify_message and self.publisher is not None:
-            self._publish(
-                {
-                    "execution_id": execution_id,
-                    "lottery_type": lottery_type,
-                    "gcs_uri": command.gcs_uri,
-                    "draw_no": latest_row.get("draw_no"),
-                    "draw_date": latest_row.get("draw_date"),
-                }
+        should_publish = (
+            command.publish_notify_message
+            and self.publisher is not None
+            and (inserted_count > 0 or not command.publish_only_when_inserted)
+        )
+        notified = False
+        if should_publish:
+            notify_payload: dict[str, Any] = {
+                "execution_id": execution_id,
+                "lottery_type": lottery_type,
+                "gcs_uri": command.gcs_uri,
+                "draw_no": latest_row.get("draw_no"),
+                "draw_date": latest_row.get("draw_date"),
+            }
+            if command.carryover_amount is not None:
+                notify_payload["carryover_amount"] = int(command.carryover_amount)
+            self._publish(notify_payload)
+            notified = True
+        elif command.publish_notify_message and inserted_count == 0:
+            logger.info(
+                "No new history rows inserted; skipping notify publish to prevent duplicate notification. "
+                "execution_id=%s lottery_type=%s draw_no=%s",
+                execution_id,
+                lottery_type,
+                latest_row.get("draw_no"),
             )
 
         return ImportLotoResultsOutput(
@@ -112,7 +153,112 @@ class ImportLotoResultsToBQUseCase:
             gcs_uri=command.gcs_uri,
             draw_no=int(latest_row["draw_no"]) if latest_row.get("draw_no") is not None else None,
             draw_date=latest_row.get("draw_date") or None,
+            notified=notified,
+            evaluated_runs=evaluated_runs,
+            carryover_amount=command.carryover_amount,
         )
+
+    def _save_draw_payout_if_supported(
+        self,
+        *,
+        lottery_type: str,
+        latest_row: dict[str, Any],
+        tier_payouts: dict[str, int],
+        carryover_amount: int | None,
+    ) -> None:
+        if not hasattr(self.repository, "save_draw_payout"):
+            return
+        pick_count = 6 if lottery_type == "loto6" else 7
+        main_numbers = [
+            int(latest_row[f"n{i}"])
+            for i in range(1, pick_count + 1)
+            if latest_row.get(f"n{i}") is not None
+        ]
+        if len(main_numbers) != pick_count:
+            return
+        try:
+            self.repository.save_draw_payout(
+                {
+                    "lottery_type": lottery_type,
+                    "draw_no": int(latest_row["draw_no"]),
+                    "draw_date": str(latest_row.get("draw_date") or ""),
+                    "main_numbers": main_numbers,
+                    "tier_payouts": dict(tier_payouts),
+                    "carryover_amount": carryover_amount,
+                }
+            )
+        except Exception as exc:
+            logger.warning(
+                "save_draw_payout skipped/failed. lottery_type=%s draw_no=%s error=%s",
+                lottery_type,
+                latest_row.get("draw_no"),
+                exc,
+            )
+
+    def _evaluate_inserted_draws(
+        self,
+        lottery_type: str,
+        inserted_rows: list[dict[str, Any]],
+        *,
+        latest_draw_no: int | None = None,
+        latest_tier_payouts: dict[str, int] | None = None,
+    ) -> int:
+        if not inserted_rows:
+            return 0
+        if not hasattr(self.repository, "fetch_prediction_runs_for_draw"):
+            return 0
+        if not hasattr(self.repository, "save_prediction_evaluation"):
+            return 0
+
+        pick_count = 6 if lottery_type == "loto6" else 7
+        bonus_count = 1 if lottery_type == "loto6" else 2
+        saved_count = 0
+
+        for row in inserted_rows:
+            draw_no = row.get("draw_no")
+            if draw_no is None:
+                continue
+            try:
+                main_numbers = [int(row[f"n{i}"]) for i in range(1, pick_count + 1) if row.get(f"n{i}") is not None]
+                bonus_numbers = [int(row[f"b{i}"]) for i in range(1, bonus_count + 1) if row.get(f"b{i}") is not None]
+                if len(main_numbers) != pick_count:
+                    continue
+
+                actual_payouts = (
+                    latest_tier_payouts
+                    if latest_tier_payouts and latest_draw_no is not None and int(draw_no) == latest_draw_no
+                    else None
+                )
+                prediction_runs = self.repository.fetch_prediction_runs_for_draw(
+                    lottery_type=lottery_type,
+                    draw_no=int(draw_no),
+                )
+                for pred_run in prediction_runs:
+                    tickets = pred_run.get("tickets") or []
+                    if not tickets:
+                        continue
+                    evaluation = evaluate_prediction_run(
+                        execution_id=str(pred_run.get("execution_id") or ""),
+                        lottery_type=lottery_type,
+                        draw_no=int(draw_no),
+                        draw_date=str(row.get("draw_date") or ""),
+                        tickets=tickets,
+                        main_numbers=main_numbers,
+                        bonus_numbers=bonus_numbers,
+                        strategy=pred_run.get("strategy"),
+                        actual_tier_payouts=actual_payouts,
+                    )
+                    if self.repository.save_prediction_evaluation(evaluation.to_storage_row()):
+                        saved_count += 1
+            except Exception as exc:
+                logger.warning(
+                    "Post-draw auto-evaluation failed for draw_no=%s lottery_type=%s error=%s",
+                    draw_no,
+                    lottery_type,
+                    exc,
+                )
+
+        return saved_count
 
     def _download_csv_text(self, bucket_name: str, blob_name: str) -> str:
         # storage 実装ごとの差異をここで吸収しておくと、usecase 側は

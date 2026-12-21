@@ -18,6 +18,7 @@ class BigQueryLotoRepository:
         table_loto6: str,
         table_loto7: str,
         prediction_runs_table: str,
+        prediction_evaluations_table: str = "prediction_evaluations",
     ) -> None:
         self.bq_client = bq_client
         self.project_id = project_id
@@ -25,6 +26,7 @@ class BigQueryLotoRepository:
         self.table_loto6 = table_loto6
         self.table_loto7 = table_loto7
         self.prediction_runs_table = prediction_runs_table
+        self.prediction_evaluations_table = prediction_evaluations_table
 
     def _table_name(self, lottery_type: str) -> str:
         normalized = str(lottery_type).strip().lower()
@@ -200,3 +202,194 @@ LIMIT {int(limit)}
         errors = self.bq_client.insert_rows_json(table_id, rows_to_insert)
         if errors:
             raise RuntimeError(f"BigQuery insert failed: table_id={table_id} errors={errors}")
+
+    def has_prediction_run(self, lottery_type: str, draw_no: int) -> bool:
+        """同一回号で既に通知済みの予想実行があるかを返す（重複通知防止）。"""
+        normalized = str(lottery_type).strip().lower()
+        table_id = f"{self.project_id}.{self.dataset}.{self.prediction_runs_table}"
+        query = f"""
+SELECT draw_no
+FROM `{table_id}`
+WHERE LOWER(lottery_type) = @lottery_type
+  AND draw_no = @draw_no
+  AND message_sent = TRUE
+LIMIT 1
+"""
+        job_config = bigquery.QueryJobConfig(
+            query_parameters=[
+                bigquery.ScalarQueryParameter("lottery_type", "STRING", normalized),
+                bigquery.ScalarQueryParameter("draw_no", "INT64", int(draw_no)),
+            ]
+        )
+        try:
+            rows = list(self.bq_client.query(query, job_config=job_config).result())
+            return len(rows) > 0
+        except Exception as exc:
+            logger.warning(
+                "has_prediction_run check failed; continuing without duplicate skip. "
+                "lottery_type=%s draw_no=%s error=%s",
+                normalized,
+                draw_no,
+                exc,
+            )
+            return False
+
+    def fetch_prediction_runs_for_draw(
+        self,
+        lottery_type: str,
+        draw_no: int,
+    ) -> list[dict[str, Any]]:
+        """指定回号に対する保存済み予想（execution_id単位）を取得する。"""
+        normalized = str(lottery_type).strip().lower()
+        pick_count = 6 if normalized == "loto6" else 7
+        table_id = f"{self.project_id}.{self.dataset}.{self.prediction_runs_table}"
+        query = f"""
+SELECT execution_id, draw_no, draw_date, prediction_index, n1, n2, n3, n4, n5, n6, n7, created_at
+FROM `{table_id}`
+WHERE LOWER(lottery_type) = @lottery_type
+  AND draw_no = @draw_no
+ORDER BY created_at ASC, prediction_index ASC
+"""
+        job_config = bigquery.QueryJobConfig(
+            query_parameters=[
+                bigquery.ScalarQueryParameter("lottery_type", "STRING", normalized),
+                bigquery.ScalarQueryParameter("draw_no", "INT64", int(draw_no)),
+            ]
+        )
+        try:
+            rows = [dict(row.items()) for row in self.bq_client.query(query, job_config=job_config).result()]
+        except Exception as exc:
+            logger.warning(
+                "fetch_prediction_runs_for_draw failed. lottery_type=%s draw_no=%s error=%s",
+                normalized,
+                draw_no,
+                exc,
+            )
+            return []
+
+        grouped: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            exec_id = str(row.get("execution_id") or "")
+            if not exec_id:
+                continue
+            ticket = [int(row[f"n{idx}"]) for idx in range(1, pick_count + 1) if row.get(f"n{idx}") is not None]
+            if len(ticket) != pick_count:
+                continue
+            entry = grouped.setdefault(
+                exec_id,
+                {
+                    "execution_id": exec_id,
+                    "lottery_type": normalized,
+                    "draw_no": int(draw_no),
+                    "draw_date": str(row.get("draw_date") or ""),
+                    "tickets": [],
+                },
+            )
+            entry["tickets"].append(ticket)
+
+        return list(grouped.values())
+
+    def save_prediction_evaluation(self, evaluation: dict[str, Any]) -> bool:
+        """予想の事後照合結果を prediction_evaluations へ冪等に保存する。"""
+        table_id = f"{self.project_id}.{self.dataset}.{self.prediction_evaluations_table}"
+        normalized = str(evaluation.get("lottery_type") or "").strip().lower()
+        draw_no = int(evaluation["draw_no"])
+        execution_id = str(evaluation["execution_id"])
+
+        check_query = f"""
+SELECT execution_id
+FROM `{table_id}`
+WHERE LOWER(lottery_type) = @lottery_type
+  AND draw_no = @draw_no
+  AND execution_id = @execution_id
+LIMIT 1
+"""
+        job_config = bigquery.QueryJobConfig(
+            query_parameters=[
+                bigquery.ScalarQueryParameter("lottery_type", "STRING", normalized),
+                bigquery.ScalarQueryParameter("draw_no", "INT64", draw_no),
+                bigquery.ScalarQueryParameter("execution_id", "STRING", execution_id),
+            ]
+        )
+        try:
+            existing = list(self.bq_client.query(check_query, job_config=job_config).result())
+            if existing:
+                return False
+            errors = self.bq_client.insert_rows_json(table_id, [evaluation])
+            if errors:
+                logger.warning("prediction_evaluations insert failed: errors=%s", errors)
+                return False
+            return True
+        except Exception as exc:
+            logger.warning(
+                "save_prediction_evaluation skipped/failed (table may not exist yet). "
+                "table_id=%s draw_no=%s error=%s",
+                table_id,
+                draw_no,
+                exc,
+            )
+            return False
+
+    def fetch_evaluation_summary(
+        self,
+        lottery_type: str,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """直近の評価結果と累計成績サマリーを返す。"""
+        normalized = str(lottery_type).strip().lower()
+        table_id = f"{self.project_id}.{self.dataset}.{self.prediction_evaluations_table}"
+        query = f"""
+SELECT
+  execution_id,
+  lottery_type,
+  draw_no,
+  draw_date,
+  strategy,
+  payout_source,
+  ticket_count,
+  winning_ticket_count,
+  best_main_match,
+  best_bonus_match,
+  best_prize,
+  total_cost,
+  estimated_payout,
+  roi,
+  unique_coverage,
+  avg_pairwise_overlap,
+  evaluated_at
+FROM `{table_id}`
+WHERE LOWER(lottery_type) = @lottery_type
+ORDER BY draw_no DESC, evaluated_at DESC
+LIMIT {int(limit)}
+"""
+        job_config = bigquery.QueryJobConfig(
+            query_parameters=[
+                bigquery.ScalarQueryParameter("lottery_type", "STRING", normalized),
+            ]
+        )
+        try:
+            rows = [dict(row.items()) for row in self.bq_client.query(query, job_config=job_config).result()]
+        except Exception as exc:
+            logger.warning(
+                "fetch_evaluation_summary skipped/failed. table_id=%s error=%s",
+                table_id,
+                exc,
+            )
+            return {}
+
+        if not rows:
+            return {}
+
+        total_runs = len(rows)
+        winning_runs = sum(1 for row in rows if int(row.get("winning_ticket_count") or 0) > 0)
+        total_cost = sum(int(row.get("total_cost") or 0) for row in rows)
+        total_payout = sum(int(row.get("estimated_payout") or 0) for row in rows)
+        return {
+            "latest": rows[0],
+            "total_runs": total_runs,
+            "winning_runs": winning_runs,
+            "win_rate": winning_runs / total_runs if total_runs > 0 else 0.0,
+            "total_cost": total_cost,
+            "total_payout": total_payout,
+            "roi": total_payout / total_cost if total_cost > 0 else 0.0,
+        }
