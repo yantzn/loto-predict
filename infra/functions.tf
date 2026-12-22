@@ -79,20 +79,20 @@ resource "google_cloudfunctions2_function" "import_loto_results_to_bq" {
     service_account_email = var.functions_runtime_service_account_email
 
     environment_variables = {
-      APP_ENV                        = "gcp"
-      APP_TIMEZONE                   = var.app_timezone
-      BQ_DATASET                     = google_bigquery_dataset.dataset.dataset_id
-      BQ_TABLE_EXECUTION_LOGS        = google_bigquery_table.execution_logs.table_id
-      BQ_TABLE_LOTO6_HISTORY         = google_bigquery_table.loto6_history.table_id
-      BQ_TABLE_LOTO7_HISTORY         = google_bigquery_table.loto7_history.table_id
-      BQ_TABLE_PREDICTION_RUNS       = google_bigquery_table.prediction_runs.table_id
+      APP_ENV                         = "gcp"
+      APP_TIMEZONE                    = var.app_timezone
+      BQ_DATASET                      = google_bigquery_dataset.dataset.dataset_id
+      BQ_TABLE_EXECUTION_LOGS         = google_bigquery_table.execution_logs.table_id
+      BQ_TABLE_LOTO6_HISTORY          = google_bigquery_table.loto6_history.table_id
+      BQ_TABLE_LOTO7_HISTORY          = google_bigquery_table.loto7_history.table_id
+      BQ_TABLE_PREDICTION_RUNS        = google_bigquery_table.prediction_runs.table_id
       BQ_TABLE_PREDICTION_EVALUATIONS = google_bigquery_table.prediction_evaluations.table_id
-      GCP_PROJECT_ID                 = var.project_id
-      GCP_REGION                     = var.region
-      GCS_BUCKET_RAW                 = google_storage_bucket.raw_bucket.name
-      PUBSUB_NOTIFY_TOPIC            = google_pubsub_topic.notify_requests.name
-      LOG_LEVEL                      = var.log_level
-      LOG_EXECUTION_ID               = "true"
+      GCP_PROJECT_ID                  = var.project_id
+      GCP_REGION                      = var.region
+      GCS_BUCKET_RAW                  = google_storage_bucket.raw_bucket.name
+      PUBSUB_NOTIFY_TOPIC             = google_pubsub_topic.notify_requests.name
+      LOG_LEVEL                       = var.log_level
+      LOG_EXECUTION_ID                = "true"
     }
   }
 
@@ -150,27 +150,27 @@ resource "google_cloudfunctions2_function" "generate_prediction_and_notify" {
     service_account_email = var.functions_runtime_service_account_email
 
     environment_variables = {
-      APP_ENV                        = "gcp"
-      APP_TIMEZONE                   = var.app_timezone
-      BQ_DATASET                     = google_bigquery_dataset.dataset.dataset_id
-      BQ_TABLE_EXECUTION_LOGS        = google_bigquery_table.execution_logs.table_id
-      BQ_TABLE_LOTO6_HISTORY         = google_bigquery_table.loto6_history.table_id
-      BQ_TABLE_LOTO7_HISTORY         = google_bigquery_table.loto7_history.table_id
-      BQ_TABLE_PREDICTION_RUNS       = google_bigquery_table.prediction_runs.table_id
+      APP_ENV                         = "gcp"
+      APP_TIMEZONE                    = var.app_timezone
+      BQ_DATASET                      = google_bigquery_dataset.dataset.dataset_id
+      BQ_TABLE_EXECUTION_LOGS         = google_bigquery_table.execution_logs.table_id
+      BQ_TABLE_LOTO6_HISTORY          = google_bigquery_table.loto6_history.table_id
+      BQ_TABLE_LOTO7_HISTORY          = google_bigquery_table.loto7_history.table_id
+      BQ_TABLE_PREDICTION_RUNS        = google_bigquery_table.prediction_runs.table_id
       BQ_TABLE_PREDICTION_EVALUATIONS = google_bigquery_table.prediction_evaluations.table_id
-      GCP_PROJECT_ID                 = var.project_id
-      GCP_REGION                     = var.region
-      HISTORY_LIMIT_LOTO6            = tostring(var.history_limit_loto6)
-      HISTORY_LIMIT_LOTO7            = tostring(var.history_limit_loto7)
-      PREDICTION_STRATEGY_LOTO6      = var.prediction_strategy_loto6
-      PREDICTION_STRATEGY_LOTO7      = var.prediction_strategy_loto7
-      DYNAMIC_SIZING_ENABLED         = tostring(var.dynamic_sizing_enabled)
-      CARRYOVER_BOOST_COUNT_LOTO6    = tostring(var.carryover_boost_count_loto6)
-      CARRYOVER_BOOST_COUNT_LOTO7    = tostring(var.carryover_boost_count_loto7)
-      CARRYOVER_LOW_COUNT_LOTO6      = tostring(var.carryover_low_count_loto6)
-      CARRYOVER_LOW_COUNT_LOTO7      = tostring(var.carryover_low_count_loto7)
-      LOG_LEVEL                      = var.log_level
-      LOG_EXECUTION_ID               = "true"
+      GCP_PROJECT_ID                  = var.project_id
+      GCP_REGION                      = var.region
+      HISTORY_LIMIT_LOTO6             = tostring(var.history_limit_loto6)
+      HISTORY_LIMIT_LOTO7             = tostring(var.history_limit_loto7)
+      PREDICTION_STRATEGY_LOTO6       = var.prediction_strategy_loto6
+      PREDICTION_STRATEGY_LOTO7       = var.prediction_strategy_loto7
+      DYNAMIC_SIZING_ENABLED          = tostring(var.dynamic_sizing_enabled)
+      CARRYOVER_BOOST_COUNT_LOTO6     = tostring(var.carryover_boost_count_loto6)
+      CARRYOVER_BOOST_COUNT_LOTO7     = tostring(var.carryover_boost_count_loto7)
+      CARRYOVER_LOW_COUNT_LOTO6       = tostring(var.carryover_low_count_loto6)
+      CARRYOVER_LOW_COUNT_LOTO7       = tostring(var.carryover_low_count_loto7)
+      LOG_LEVEL                       = var.log_level
+      LOG_EXECUTION_ID                = "true"
     }
 
     secret_environment_variables {

@@ -20,7 +20,7 @@ source_bucket_name = "loto-predict-491915-source-6df816"
 # bootstrap で作成した Service Account
 functions_runtime_service_account_email = "loto-fn-runtime-6df816@loto-predict-491915.iam.gserviceaccount.com"
 scheduler_invoker_service_account_email = "loto-scheduler-invoker-6df816@loto-predict-491915.iam.gserviceaccount.com"
-cloud_run_jobs_service_account_email    = "loto-cloudrun-jobs-6df816@loto-predict-491915.iam.gserviceaccount.com"
+cloud_run_jobs_service_account_email    = "loto-cloudrun-jobs-e96811@loto-predict-491915.iam.gserviceaccount.com"
 
 backfill_job_image            = "asia-northeast1-docker.pkg.dev/loto-predict-491915/loto-predict/backfill-loto-history:latest"
 backfill_default_lottery_type = "loto6"
