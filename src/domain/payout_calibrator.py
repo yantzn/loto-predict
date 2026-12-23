@@ -12,6 +12,7 @@ DisjointEvConfig へ反映可能な AntiPopularityWeights を生成します。
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -32,10 +33,12 @@ CALIBRATION_FEATURE_KEYS = (
     "month_zone_excess",
     "consec_pairs",
     "ap_severity",
-    "grid10_line_excess",
+    "grid10_row_excess",
     "grid10_diag_excess",
     "last_digit_excess",
     "low_sum_excess",
+    "latest_echo_excess",
+    "hot_cluster_excess",
 )
 
 
@@ -50,18 +53,29 @@ class CalibrationResult:
 def _build_regression_vector(
     main_numbers: Sequence[int],
     lottery_type: str,
+    *,
+    latest_draw: set[int] | None = None,
+    top_hot: set[int] | None = None,
 ) -> list[float]:
-    f = extract_ticket_popularity_features(main_numbers, lottery_type=lottery_type)
+    f = extract_ticket_popularity_features(
+        main_numbers,
+        lottery_type=lottery_type,
+        latest_draw=latest_draw,
+        top_hot=top_hot,
+    )
     month_limit = 2.0 if lottery_type == "loto6" else 3.0
     return [
         f["all_birthday"],
         max(0.0, f["month_zone_count"] - month_limit),
         max(0.0, f["consec_pairs"] - 1.0),
         f["ap_severity"],
-        max(0.0, f["col10_max"] - 2.0) + max(0.0, f["row10_max"] - 3.0),
+        # row10_max のみを使い、last_digit_max (= col10_max) との多重共線性を排除する
+        max(0.0, f["row10_max"] - 3.0),
         max(0.0, f["diag10_max"] - 2.0),
         max(0.0, f["last_digit_max"] - 2.0),
         max(0.0, 0.75 - f["sum_ratio"]) / 0.15,
+        max(0.0, f["latest_overlap"] - 2.0) if latest_draw else 0.0,
+        max(0.0, f["hot_overlap"] - 3.0) if top_hot else 0.0,
     ]
 
 
@@ -113,19 +127,60 @@ def fit_anti_popularity_weights_from_payouts(
     xs: list[list[float]] = []
     ys: list[float] = []
 
+    # draw_no があるレコードは昇順に並べ、直前回との重複（latest_echo）および
+    # 直近最大100回の頻出上位10個（hot_cluster）の配当影響もリークなしで学習する。
+    numbered_records: list[tuple[int | None, Mapping[str, Any]]] = []
     for rec in payout_records:
+        raw_draw_no = rec.get("draw_no")
+        draw_no_int = int(raw_draw_no) if raw_draw_no is not None else None
+        numbered_records.append((draw_no_int, rec))
+    if all(item[0] is not None for item in numbered_records):
+        numbered_records.sort(key=lambda item: int(item[0] or 0))
+
+    prev_draw_no: int | None = None
+    prev_nums: set[int] | None = None
+    rolling_history: list[list[int]] = []
+
+    for draw_no_int, rec in numbered_records:
         nums = rec.get("main_numbers")
         if not nums:
             continue
+        int_nums = [int(n) for n in nums]
+
+        latest_set: set[int] | None = None
+        if draw_no_int is not None and prev_draw_no is not None and draw_no_int == prev_draw_no + 1:
+            latest_set = prev_nums
+
+        hot_set: set[int] | None = None
+        if draw_no_int is not None and len(rolling_history) >= 20:
+            counts: Counter[int] = Counter()
+            for past in rolling_history[-100:]:
+                for v in past:
+                    counts[v] += 1
+            hot_set = {
+                n for n, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:10]
+            }
+
         actual_payout = rec.get("mid_tier_payout")
         if actual_payout is None and isinstance(rec.get("tier_payouts"), Mapping):
             actual_payout = rec["tier_payouts"].get(tier_label)
-        if actual_payout is None or float(actual_payout) <= 0:
-            continue
-        ratio = ref_payout / float(actual_payout)
-        y = max(-1.5, min(1.5, math.log(ratio)))
-        xs.append(_build_regression_vector(nums, normalized))
-        ys.append(y)
+        if actual_payout is not None and float(actual_payout) > 0:
+            ratio = ref_payout / float(actual_payout)
+            y = max(-1.5, min(1.5, math.log(ratio)))
+            xs.append(
+                _build_regression_vector(
+                    int_nums,
+                    normalized,
+                    latest_draw=latest_set,
+                    top_hot=hot_set,
+                )
+            )
+            ys.append(y)
+
+        if draw_no_int is not None:
+            prev_draw_no = draw_no_int
+            prev_nums = set(int_nums)
+            rolling_history.append(int_nums)
 
     if len(xs) < min_samples:
         return CalibrationResult(
@@ -156,12 +211,19 @@ def fit_anti_popularity_weights_from_payouts(
         for idx, key in enumerate(CALIBRATION_FEATURE_KEYS)
     }
 
-    def _adjust(default_val: float, effect: float, scale: float = 1.0) -> float:
+    def _adjust(
+        default_val: float,
+        effect: float,
+        scale: float = 1.0,
+        *,
+        min_ratio: float = 0.5,
+        max_ratio: float = 2.0,
+    ) -> float:
         # 実データで配当低下（effect > 0）が確認された特徴量のペナルティを増強し、
-        # 過度な暴走を防ぐため既定値の 0.5x〜2.0x の安全域に収める。
+        # 過度な暴走を防ぐため既定値の min_ratio〜max_ratio 倍の安全域に収める。
         empirical = max(0.0, default_val + effect * scale)
         blended = (1.0 - blend_strength) * default_val + blend_strength * empirical
-        return round(max(default_val * 0.5, min(default_val * 2.0, blended)), 4)
+        return round(max(default_val * min_ratio, min(default_val * max_ratio, blended)), 4)
 
     calibrated_weights = AntiPopularityWeights(
         birthday_all_under_31=_adjust(defaults.birthday_all_under_31, effects["all_birthday"], 0.8),
@@ -171,12 +233,25 @@ def fit_anti_popularity_weights_from_payouts(
         consecutive_pairs=_adjust(defaults.consecutive_pairs, effects["consec_pairs"], 0.5),
         arithmetic_progression=_adjust(defaults.arithmetic_progression, effects["ap_severity"], 0.6),
         last_digit_cluster=_adjust(defaults.last_digit_cluster, effects["last_digit_excess"], 0.5),
-        grid10_line_cluster=_adjust(defaults.grid10_line_cluster, effects["grid10_line_excess"], 0.5),
+        grid10_line_cluster=_adjust(defaults.grid10_line_cluster, effects["grid10_row_excess"], 0.5),
         grid10_diagonal_cluster=_adjust(defaults.grid10_diagonal_cluster, effects["grid10_diag_excess"], 0.5),
         parity_extreme=defaults.parity_extreme,
         low_sum_bias=_adjust(defaults.low_sum_bias, effects["low_sum_excess"], 0.5),
-        latest_echo=defaults.latest_echo,
-        hot_cluster=defaults.hot_cluster,
+        # latest_echo / hot_cluster は方向性が未実証のため、実配当で効果がなければ 0.0 まで縮小許容
+        latest_echo=_adjust(
+            defaults.latest_echo,
+            effects["latest_echo_excess"],
+            0.4,
+            min_ratio=0.0,
+            max_ratio=2.5,
+        ),
+        hot_cluster=_adjust(
+            defaults.hot_cluster,
+            effects["hot_cluster_excess"],
+            0.4,
+            min_ratio=0.0,
+            max_ratio=2.5,
+        ),
         historical_exact_match=defaults.historical_exact_match,
     )
 

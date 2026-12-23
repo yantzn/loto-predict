@@ -14,6 +14,7 @@
   { "name": "n6", "type": "INT64", "mode": "REQUIRED" },
   { "name": "n7", "type": "INT64", "mode": "NULLABLE" },
 
+  { "name": "strategy", "type": "STRING", "mode": "NULLABLE" },
   { "name": "message_sent", "type": "BOOL", "mode": "NULLABLE" },
   { "name": "created_at", "type": "TIMESTAMP", "mode": "REQUIRED" }
 ]

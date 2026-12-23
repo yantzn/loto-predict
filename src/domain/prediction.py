@@ -13,6 +13,7 @@ from src.domain.selection.diversity import (
     select_diverse_tickets,
 )
 from src.domain.strategies.disjoint_ev import (
+    DisjointEvConfig,
     DisjointEvStrategy,
     build_default_disjoint_ev_config,
     build_default_wheel_ev_config,
@@ -902,6 +903,7 @@ def _generate_predictions_primitive(
     pair_config: PairConfig | None = None,
     triple_config: TripleWeightedConfig | None = None,
     ema_config: EmaRecencyConfig | None = None,
+    disjoint_ev_config: DisjointEvConfig | None = None,
     target_draw: int = 0,
     history_limit: int = 0,
 ) -> list[list[int]]:
@@ -1051,7 +1053,9 @@ def _generate_predictions_primitive(
         )
 
     if normalized_strategy == "disjoint_ev_v1":
-        strategy_impl = DisjointEvStrategy(build_default_disjoint_ev_config())
+        strategy_impl = DisjointEvStrategy(
+            disjoint_ev_config or build_default_disjoint_ev_config()
+        )
         return strategy_impl.generate_predictions(
             lottery_type=normalized_lottery_type,
             prediction_count=prediction_count,
@@ -1062,7 +1066,9 @@ def _generate_predictions_primitive(
         )
 
     if normalized_strategy == "wheel_ev_v1":
-        strategy_impl = DisjointEvStrategy(build_default_wheel_ev_config())
+        strategy_impl = DisjointEvStrategy(
+            disjoint_ev_config or build_default_wheel_ev_config()
+        )
         return strategy_impl.generate_predictions(
             lottery_type=normalized_lottery_type,
             prediction_count=prediction_count,
@@ -1126,6 +1132,7 @@ def _build_candidate_pool(
     triple_config: TripleWeightedConfig | None,
     ema_config: EmaRecencyConfig | None,
     candidate_pool_size: int,
+    disjoint_ev_config: DisjointEvConfig | None = None,
     target_draw: int = 0,
     history_limit: int = 0,
 ) -> list[TicketCandidate]:
@@ -1150,6 +1157,7 @@ def _build_candidate_pool(
             pair_config=pair_config,
             triple_config=triple_config,
             ema_config=ema_config,
+            disjoint_ev_config=disjoint_ev_config,
             target_draw=target_draw,
             history_limit=history_limit,
         )
@@ -1208,6 +1216,7 @@ def generate_predictions(
     pair_config: PairConfig | None = None,
     triple_config: TripleWeightedConfig | None = None,
     ema_config: EmaRecencyConfig | None = None,
+    disjoint_ev_config: DisjointEvConfig | None = None,
     selector_max_overlap: int | None = None,
     selector_min_jaccard_distance: float | None = None,
     selector_candidate_pool_size: int | None = None,
@@ -1227,6 +1236,7 @@ def generate_predictions(
         pair_config=pair_config,
         triple_config=triple_config,
         ema_config=ema_config,
+        disjoint_ev_config=disjoint_ev_config,
         target_draw=target_draw,
         history_limit=history_limit,
     )
@@ -1246,6 +1256,7 @@ def generate_predictions(
         triple_config=triple_config,
         ema_config=ema_config,
         candidate_pool_size=selector_candidate_pool_size,
+        disjoint_ev_config=disjoint_ev_config,
         target_draw=target_draw,
         history_limit=history_limit,
     )

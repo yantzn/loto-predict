@@ -11,12 +11,18 @@ from src.domain.evaluation import (
     format_evaluation_feedback,
     resolve_dynamic_prediction_count,
 )
+from src.domain.payout_calibrator import fit_anti_popularity_weights_from_payouts
 from src.domain.prediction import generate_predictions
 from src.domain.score_optimizer import OptimizerResult, optimize_score_weights
 from src.domain.statistics import (
     ScoreWeights,
     calculate_bonus_number_scores,
     calculate_number_scores,
+)
+from src.domain.strategies.disjoint_ev import (
+    DisjointEvConfig,
+    build_default_disjoint_ev_config,
+    build_default_wheel_ev_config,
 )
 
 # これらの戦略は ScoreWeights の小規模10回グリッドサーチを使用しないため、
@@ -141,6 +147,19 @@ class GenerateAndNotifyUseCase:
                 }
 
             draws = self._extract_draws(history_rows, normalized_lottery_type)
+
+            # 過去1等完全一致回避・一様性ドリフト監視（既定200回）は、
+            # 対応リポジトリから広域履歴（最大2000回）を取得して参照不足を防ぐ。
+            audit_rows = self._fetch_audit_history_rows(
+                normalized_lottery_type,
+                fallback_rows=history_rows,
+            )
+            audit_draws = (
+                self._extract_draws(audit_rows, normalized_lottery_type)
+                if audit_rows is not history_rows
+                else draws
+            )
+
             effective_prediction_count = resolve_dynamic_prediction_count(
                 lottery_type=normalized_lottery_type,
                 base_count=prediction_count,
@@ -168,24 +187,82 @@ class GenerateAndNotifyUseCase:
                 bonus_draws = self._extract_bonus_draws(history_rows, normalized_lottery_type)
                 bonus_scores = calculate_bonus_number_scores(bonus_draws, weights=tuned.weights)
 
+            # 実配当データ蓄積（draw_payouts）が十分（30回以上）あれば、
+            # Ridge回帰で非人気ペナルティ重みを自動キャリブレーションして適用する。
+            calibrated_config: DisjointEvConfig | None = None
+            payout_calibrated = False
+            payout_calibration_samples = 0
+            if resolved_strategy in {"disjoint_ev_v1", "wheel_ev_v1"} and hasattr(
+                self.repository, "fetch_recent_draw_payouts"
+            ):
+                try:
+                    payout_records = self.repository.fetch_recent_draw_payouts(
+                        normalized_lottery_type,
+                        limit=300,
+                    )
+                    if payout_records:
+                        base_cfg = (
+                            build_default_wheel_ev_config()
+                            if resolved_strategy == "wheel_ev_v1"
+                            else build_default_disjoint_ev_config()
+                        )
+                        cal = fit_anti_popularity_weights_from_payouts(
+                            lottery_type=normalized_lottery_type,
+                            payout_records=payout_records,
+                            base_weights=base_cfg.anti_popularity_weights,
+                        )
+                        payout_calibration_samples = cal.sample_count
+                        if cal.calibrated:
+                            payout_calibrated = True
+                            calibrated_config = DisjointEvConfig(
+                                mode=base_cfg.mode,
+                                candidate_sets=base_cfg.candidate_sets,
+                                anchor_count=base_cfg.anchor_count,
+                                high_number_floor=base_cfg.high_number_floor,
+                                max_latest_echo_per_ticket=base_cfg.max_latest_echo_per_ticket,
+                                max_hot_cluster_per_ticket=base_cfg.max_hot_cluster_per_ticket,
+                                anti_popularity_weights=cal.weights,
+                            )
+                            self.logger.info(
+                                "Applied empirical payout calibration. lottery_type=%s "
+                                "samples=%d effects=%s",
+                                normalized_lottery_type,
+                                cal.sample_count,
+                                cal.feature_effects,
+                            )
+                except Exception as exc:
+                    self.logger.warning(
+                        "Payout calibration skipped due to error; using default weights. "
+                        "lottery_type=%s error=%s",
+                        normalized_lottery_type,
+                        exc,
+                    )
+
             # Phase 1: 回号ごとに決定論的かつ固有の乱数シードを確実に伝達する
             resolved_seed = seed if seed is not None else (target_draw_no or 0)
 
-            predictions = generate_predictions(
-                number_scores=number_scores,
-                lottery_type=normalized_lottery_type,
-                prediction_count=effective_prediction_count,
-                strategy=resolved_strategy,
-                seed=resolved_seed,
-                bonus_scores=bonus_scores,
-                history=draws,
-                target_draw=target_draw_no or 0,
-                history_limit=history_limit,
+            strategy_history = (
+                audit_draws if resolved_strategy in {"disjoint_ev_v1", "wheel_ev_v1"} else draws
             )
+            gen_kwargs: dict[str, object] = {
+                "number_scores": number_scores,
+                "lottery_type": normalized_lottery_type,
+                "prediction_count": effective_prediction_count,
+                "strategy": resolved_strategy,
+                "seed": resolved_seed,
+                "bonus_scores": bonus_scores,
+                "history": strategy_history,
+                "target_draw": target_draw_no or 0,
+                "history_limit": history_limit,
+            }
+            if calibrated_config is not None:
+                gen_kwargs["disjoint_ev_config"] = calibrated_config
+
+            predictions = generate_predictions(**gen_kwargs)
 
             drift_report = evaluate_draw_uniformity_drift(
                 lottery_type=normalized_lottery_type,
-                draws=draws,
+                draws=audit_draws,
             )
 
             evaluation_summary = (
@@ -203,6 +280,9 @@ class GenerateAndNotifyUseCase:
                 carryover_amount=carryover_amount,
                 evaluation_summary=evaluation_summary,
                 drift_alert_text=drift_report.summary_text,
+                payout_calibration_samples=(
+                    payout_calibration_samples if payout_calibrated else 0
+                ),
             )
 
             if notify_enabled:
@@ -260,6 +340,8 @@ class GenerateAndNotifyUseCase:
                 "strategy": resolved_strategy,
                 "seed": resolved_seed,
                 "carryover_amount": carryover_amount,
+                "payout_calibrated": payout_calibrated,
+                "payout_calibration_samples": payout_calibration_samples,
                 "drift_alert": drift_report.alert_triggered,
                 "drift_p_value": drift_report.p_value,
                 "skipped_as_duplicate": False,
@@ -309,6 +391,27 @@ class GenerateAndNotifyUseCase:
 
         draw_date = history_rows[0].get("draw_date")
         return str(draw_date) if draw_date is not None else None
+
+    def _fetch_audit_history_rows(
+        self,
+        lottery_type: str,
+        *,
+        fallback_rows: list[dict[str, object]],
+        limit: int = 2000,
+    ) -> list[dict[str, object]]:
+        if not hasattr(self.repository, "fetch_audit_history_rows"):
+            return fallback_rows
+        try:
+            rows = list(self.repository.fetch_audit_history_rows(lottery_type, limit=limit))
+            return rows if len(rows) >= len(fallback_rows) else fallback_rows
+        except Exception as exc:
+            self.logger.warning(
+                "fetch_audit_history_rows failed; falling back to history_limit window. "
+                "lottery_type=%s error=%s",
+                lottery_type,
+                exc,
+            )
+            return fallback_rows
 
     def _fetch_history_rows(
         self,
@@ -392,6 +495,7 @@ class GenerateAndNotifyUseCase:
         carryover_amount: int | None = None,
         evaluation_summary: dict[str, object] | None = None,
         drift_alert_text: str | None = None,
+        payout_calibration_samples: int = 0,
     ) -> str:
         now_text = datetime.now(self._resolve_timezone()).strftime("%Y-%m-%d %H:%M:%S")
         draw_no_text = f"第{draw_no}回" if draw_no is not None else "回号不明"
@@ -409,6 +513,9 @@ class GenerateAndNotifyUseCase:
             f"戦略: {strategy}",
             f"カバー数字: {unique_count}/{max_number}個（最大口間重複: {max_overlap}）",
         ]
+
+        if payout_calibration_samples > 0:
+            lines.append(f"非人気重み: 実配当自動校正済み（直近{payout_calibration_samples}回）")
 
         carryover_line = format_carryover_notice(lottery_type, carryover_amount)
         if carryover_line:

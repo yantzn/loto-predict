@@ -82,6 +82,24 @@ resource "google_bigquery_table" "prediction_evaluations" {
   schema = file("${path.module}/schemas/prediction_evaluations.json")
 }
 
+resource "google_bigquery_table" "draw_payouts" {
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.dataset.dataset_id
+  table_id            = local.table_ids.draw_payouts
+  deletion_protection = false
+
+  # draw_payouts は等級別の実当選金・キャリーオーバーを蓄積し、
+  # 非人気スコア重みの実データ校正（Ridge回帰）に利用するテーブル。
+  time_partitioning {
+    type  = "DAY"
+    field = "draw_date"
+  }
+
+  clustering = ["lottery_type", "draw_no"]
+
+  schema = file("${path.module}/schemas/draw_payouts.json")
+}
+
 resource "google_bigquery_table" "execution_logs" {
   project    = var.project_id
   dataset_id = google_bigquery_dataset.dataset.dataset_id

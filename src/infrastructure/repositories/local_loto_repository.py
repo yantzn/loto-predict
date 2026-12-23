@@ -13,6 +13,7 @@ class LocalLotoRepository:
         table_loto7: str,
         prediction_runs_table: str,
         prediction_evaluations_table: str = "prediction_evaluations",
+        draw_payouts_table: str = "draw_payouts",
     ) -> None:
         self.base_path = Path(base_path)
         self.imported_dir = self.base_path / "imported"
@@ -22,6 +23,7 @@ class LocalLotoRepository:
         self.table_loto7 = table_loto7
         self.prediction_runs_table = prediction_runs_table
         self.prediction_evaluations_table = prediction_evaluations_table
+        self.draw_payouts_table = draw_payouts_table
 
     def _history_path(self, lottery_type: str) -> Path:
         normalized = str(lottery_type).strip().lower()
@@ -38,7 +40,7 @@ class LocalLotoRepository:
         return self.imported_dir / f"{self.prediction_evaluations_table}.jsonl"
 
     def _draw_payouts_path(self) -> Path:
-        return self.imported_dir / "draw_payouts.jsonl"
+        return self.imported_dir / f"{self.draw_payouts_table}.jsonl"
 
     def import_rows(self, lottery_type: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
         path = self._history_path(lottery_type)
@@ -114,6 +116,10 @@ class LocalLotoRepository:
 
         rows.sort(key=lambda row: int(row.get("draw_no", 0)), reverse=True)
         return rows[:limit]
+
+    def fetch_audit_history_rows(self, lottery_type: str, limit: int = 2000) -> list[dict[str, Any]]:
+        """過去1等完全一致回避・一様性ドリフト監視用に広域履歴を取得する。"""
+        return self.fetch_recent_history_rows(lottery_type, limit=limit)
 
     def fetch_recent_draws(self, lottery_type: str, limit: int) -> list[list[int]]:
         rows = self.fetch_recent_history_rows(lottery_type, limit)
@@ -195,6 +201,14 @@ class LocalLotoRepository:
         with path.open("a", encoding="utf-8") as file_obj:
             file_obj.write(json.dumps(record, ensure_ascii=False) + "\n")
         return True
+
+    def save_draw_payouts_batch(self, lottery_type: str, records: list[dict[str, Any]]) -> int:
+        del lottery_type
+        inserted = 0
+        for rec in records:
+            if self.save_draw_payout(rec):
+                inserted += 1
+        return inserted
 
     def fetch_recent_draw_payouts(self, lottery_type: str, limit: int = 200) -> list[dict[str, Any]]:
         normalized = str(lottery_type).strip().lower()

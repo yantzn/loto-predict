@@ -84,6 +84,7 @@ class GCPSettings:
     import_topic_name: str
     notify_topic_name: str
     table_prediction_evaluations: str = "prediction_evaluations"
+    table_draw_payouts: str = "draw_payouts"
 
 
 @dataclass(frozen=True)
@@ -238,6 +239,11 @@ def get_settings() -> AppSettings:
                 default="prediction_evaluations",
             )
             or "prediction_evaluations",
+            table_draw_payouts=_first_env(
+                "BQ_TABLE_DRAW_PAYOUTS",
+                default="draw_payouts",
+            )
+            or "draw_payouts",
             raw_bucket_name=_first_env("GCS_BUCKET_RAW", default="") or "",
             import_topic_name=_first_env("PUBSUB_IMPORT_TOPIC", default="import-loto-results") or "import-loto-results",
             notify_topic_name=_first_env("PUBSUB_NOTIFY_TOPIC", default="notify-loto-prediction") or "notify-loto-prediction",

@@ -18,6 +18,7 @@ locals {
     loto7_history          = "loto7_history"
     prediction_runs        = "prediction_runs"
     prediction_evaluations = "prediction_evaluations"
+    draw_payouts           = "draw_payouts"
     execution_logs         = "execution_logs"
   }
 }
