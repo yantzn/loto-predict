@@ -186,6 +186,11 @@ def _build_usecase(settings: Any) -> ImportLotoResultsToBQUseCase:
                 "table_prediction_evaluations",
                 "prediction_evaluations",
             ),
+            draw_payouts_table=getattr(
+                settings.gcp,
+                "table_draw_payouts",
+                "draw_payouts",
+            ),
         )
     else:
         bq_client = bigquery.Client(project=settings.gcp.project_id or None)
@@ -204,6 +209,11 @@ def _build_usecase(settings: Any) -> ImportLotoResultsToBQUseCase:
                 settings.gcp,
                 "table_prediction_evaluations",
                 "prediction_evaluations",
+            ),
+            draw_payouts_table=getattr(
+                settings.gcp,
+                "table_draw_payouts",
+                "draw_payouts",
             ),
         )
 

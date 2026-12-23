@@ -87,6 +87,7 @@ resource "google_cloudfunctions2_function" "import_loto_results_to_bq" {
       BQ_TABLE_LOTO7_HISTORY          = google_bigquery_table.loto7_history.table_id
       BQ_TABLE_PREDICTION_RUNS        = google_bigquery_table.prediction_runs.table_id
       BQ_TABLE_PREDICTION_EVALUATIONS = google_bigquery_table.prediction_evaluations.table_id
+      BQ_TABLE_DRAW_PAYOUTS           = google_bigquery_table.draw_payouts.table_id
       GCP_PROJECT_ID                  = var.project_id
       GCP_REGION                      = var.region
       GCS_BUCKET_RAW                  = google_storage_bucket.raw_bucket.name
@@ -119,6 +120,7 @@ resource "google_cloudfunctions2_function" "import_loto_results_to_bq" {
     google_bigquery_table.loto7_history,
     google_bigquery_table.prediction_runs,
     google_bigquery_table.prediction_evaluations,
+    google_bigquery_table.draw_payouts,
     google_pubsub_topic.import_requests,
     google_pubsub_topic.notify_requests,
   ]
@@ -158,6 +160,7 @@ resource "google_cloudfunctions2_function" "generate_prediction_and_notify" {
       BQ_TABLE_LOTO7_HISTORY          = google_bigquery_table.loto7_history.table_id
       BQ_TABLE_PREDICTION_RUNS        = google_bigquery_table.prediction_runs.table_id
       BQ_TABLE_PREDICTION_EVALUATIONS = google_bigquery_table.prediction_evaluations.table_id
+      BQ_TABLE_DRAW_PAYOUTS           = google_bigquery_table.draw_payouts.table_id
       GCP_PROJECT_ID                  = var.project_id
       GCP_REGION                      = var.region
       HISTORY_LIMIT_LOTO6             = tostring(var.history_limit_loto6)
@@ -210,6 +213,7 @@ resource "google_cloudfunctions2_function" "generate_prediction_and_notify" {
     google_bigquery_table.loto7_history,
     google_bigquery_table.prediction_runs,
     google_bigquery_table.prediction_evaluations,
+    google_bigquery_table.draw_payouts,
     google_pubsub_topic.notify_requests,
   ]
 }

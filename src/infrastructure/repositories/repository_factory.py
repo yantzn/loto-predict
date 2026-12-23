@@ -22,6 +22,11 @@ def create_loto_repository(bq_client=None):
         "table_prediction_evaluations",
         "prediction_evaluations",
     )
+    draw_payouts_table = getattr(
+        settings.gcp,
+        "table_draw_payouts",
+        "draw_payouts",
+    )
 
     # local はファイルベース、gcp は BigQuery ベースに切り替える。
     # repository 生成以外の責務はここへ持ち込まない。
@@ -32,6 +37,7 @@ def create_loto_repository(bq_client=None):
             table_loto7=table_loto7,
             prediction_runs_table=prediction_runs_table,
             prediction_evaluations_table=prediction_evaluations_table,
+            draw_payouts_table=draw_payouts_table,
         )
 
     if bq_client is None:
@@ -45,4 +51,5 @@ def create_loto_repository(bq_client=None):
         table_loto7=table_loto7,
         prediction_runs_table=prediction_runs_table,
         prediction_evaluations_table=prediction_evaluations_table,
+        draw_payouts_table=draw_payouts_table,
     )

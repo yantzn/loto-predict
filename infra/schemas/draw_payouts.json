@@ -1,0 +1,20 @@
+[
+  { "name": "lottery_type", "type": "STRING", "mode": "REQUIRED" },
+  { "name": "draw_no", "type": "INT64", "mode": "REQUIRED" },
+  { "name": "draw_date", "type": "DATE", "mode": "REQUIRED" },
+  { "name": "n1", "type": "INT64", "mode": "REQUIRED" },
+  { "name": "n2", "type": "INT64", "mode": "REQUIRED" },
+  { "name": "n3", "type": "INT64", "mode": "REQUIRED" },
+  { "name": "n4", "type": "INT64", "mode": "REQUIRED" },
+  { "name": "n5", "type": "INT64", "mode": "REQUIRED" },
+  { "name": "n6", "type": "INT64", "mode": "REQUIRED" },
+  { "name": "n7", "type": "INT64", "mode": "NULLABLE" },
+  { "name": "tier1_payout", "type": "INT64", "mode": "NULLABLE" },
+  { "name": "tier2_payout", "type": "INT64", "mode": "NULLABLE" },
+  { "name": "tier3_payout", "type": "INT64", "mode": "NULLABLE" },
+  { "name": "tier4_payout", "type": "INT64", "mode": "NULLABLE" },
+  { "name": "tier5_payout", "type": "INT64", "mode": "NULLABLE" },
+  { "name": "tier6_payout", "type": "INT64", "mode": "NULLABLE" },
+  { "name": "carryover_amount", "type": "INT64", "mode": "NULLABLE" },
+  { "name": "recorded_at", "type": "TIMESTAMP", "mode": "REQUIRED" }
+]

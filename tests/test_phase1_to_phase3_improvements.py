@@ -826,3 +826,273 @@ def test_premerge_empirical_payout_calibrator_increases_birthday_penalty_when_pa
     assert cal.feature_effects["all_birthday"] > 0
     assert cal.weights.birthday_all_under_31 > defaults.birthday_all_under_31
 
+
+# =============================================================================
+# Audit fixes (1-4): No col10/last_digit double-counting, Bonferroni drift,
+# strategy persistence, BigQuery draw_payouts + live Ridge calibration
+# =============================================================================
+
+
+def test_audit1_last_digit_not_double_counted_with_col10() -> None:
+    from src.domain.strategies.disjoint_ev import (
+        DisjointEvConfig,
+        _raw_ticket_anti_popularity_score,
+    )
+
+    cfg = DisjointEvConfig(
+        anti_popularity_weights=AntiPopularityWeights(
+            last_digit_cluster=0.22,
+            grid10_line_cluster=0.18,
+            grid10_diagonal_cluster=0.0,
+            arithmetic_progression=0.0,
+            consecutive_pairs=0.0,
+            consecutive_run3=0.0,
+            month_zone_cluster=0.0,
+            parity_extreme=0.0,
+            low_sum_bias=0.0,
+            high_number_bonus=0.0,
+        )
+    )
+    # 3つ同じ下一桁(4, 14, 24)を持つ口 vs 下一桁がすべて異なる口
+    # high_count / month_zone / sum_ratio帯を揃えて last_digit 単独差を確認
+    same_last_digit = [4, 14, 24, 33, 38, 41]
+    distinct_last_digit = [5, 14, 26, 33, 38, 41]
+
+    raw_same = _raw_ticket_anti_popularity_score(same_last_digit, lottery_type="loto6", config=cfg)
+    raw_distinct = _raw_ticket_anti_popularity_score(distinct_last_digit, lottery_type="loto6", config=cfg)
+
+    # 二重計上なら -0.40 (0.22 + 0.18) になるはずだが、解消後は -0.22 のみ
+    diff = round(raw_distinct - raw_same, 6)
+    assert abs(diff - 0.22) < 1e-6
+
+
+def test_audit2_drift_monitor_uses_bonferroni_z_threshold_and_200_window() -> None:
+    # 300回渡しても既定max_draws=200窓で評価され、ボンフェローニ閾値(>3.6)が使われる
+    draws = [[((i * 6 + j) % 43) + 1 for j in range(6)] for i in range(300)]
+    report = evaluate_draw_uniformity_drift(lottery_type="loto6", draws=draws)
+    assert report.draw_count == 200
+    assert report.z_threshold_used > 3.65
+    assert report.alert_triggered is False
+
+
+def test_audit3_bigquery_repository_persists_and_reads_strategy_with_fallback() -> None:
+    class _StrategyBQClient:
+        def __init__(self, fail_strategy_once: bool = False) -> None:
+            self.fail_strategy_once = fail_strategy_once
+            self.insert_calls: list[list[dict[str, object]]] = []
+            self.queries: list[str] = []
+
+        def insert_rows_json(self, table_id: str, rows: list[dict[str, object]]):
+            del table_id
+            self.insert_calls.append(rows)
+            if self.fail_strategy_once and any("strategy" in r for r in rows):
+                self.fail_strategy_once = False
+                return [{"errors": [{"message": "no such field: strategy"}]}]
+            return []
+
+        def query(self, sql: str, job_config=None):
+            del job_config
+            self.queries.append(sql)
+            class _Job:
+                def result(self_inner):
+                    return [
+                        {
+                            "execution_id": "exec-s1",
+                            "draw_no": 2167,
+                            "draw_date": "2026-12-24",
+                            "strategy": "disjoint_ev_v1",
+                            "prediction_index": 1,
+                            "n1": 1, "n2": 8, "n3": 15, "n4": 22, "n5": 33, "n6": 41, "n7": None,
+                        }
+                    ]
+            return _Job()
+
+    client = _StrategyBQClient(fail_strategy_once=True)
+    repo = BigQueryLotoRepository(
+        bq_client=client,
+        project_id="p",
+        dataset="d",
+        table_loto6="loto6_history",
+        table_loto7="loto7_history",
+        prediction_runs_table="prediction_runs",
+    )
+    repo.save_prediction_run(
+        {
+            "execution_id": "exec-s1",
+            "lottery_type": "loto6",
+            "latest_draw_no": 2167,
+            "draw_date": "2026-12-21",
+            "strategy": "disjoint_ev_v1",
+            "status": "SUCCESS",
+            "created_at": "2026-12-21T12:00:00+00:00",
+            "predictions": [[1, 8, 15, 22, 33, 41]],
+        }
+    )
+    # 1回目は strategy 付きで試行し、未追加エラー時は strategy を外して自動リトライする
+    assert len(client.insert_calls) == 2
+    assert client.insert_calls[0][0]["strategy"] == "disjoint_ev_v1"
+    assert "strategy" not in client.insert_calls[1][0]
+
+    runs = repo.fetch_prediction_runs_for_draw("loto6", 2167)
+    assert len(runs) == 1
+    assert runs[0]["strategy"] == "disjoint_ev_v1"
+
+
+def test_audit4_bigquery_draw_payouts_and_live_calibration_in_usecase(tmp_path: Path) -> None:
+    from tools.backfill_draw_payouts import results_to_payout_records
+
+    # BigQueryLotoRepository の draw_payouts 保存・取得・フォールバックを検証
+    class _PayoutBQClient:
+        def __init__(self) -> None:
+            self.rows: list[dict[str, object]] = []
+
+        def query(self, sql: str, job_config=None):
+            del job_config
+            stored = list(self.rows)
+            class _Job:
+                def result(self_inner):
+                    if "SELECT draw_no" in sql:
+                        return [{"draw_no": r["draw_no"]} for r in stored]
+                    return stored
+            return _Job()
+
+        def insert_rows_json(self, table_id: str, rows: list[dict[str, object]]):
+            del table_id
+            self.rows.extend(rows)
+            return []
+
+        def load_table_from_json(self, rows: list[dict[str, object]], table_id: str, job_config=None):
+            del table_id, job_config
+            self.rows.extend(rows)
+            class _LoadJob:
+                def result(self_inner):
+                    return None
+            return _LoadJob()
+
+    bq_client = _PayoutBQClient()
+    bq_repo = BigQueryLotoRepository(
+        bq_client=bq_client,
+        project_id="p",
+        dataset="d",
+        table_loto6="loto6_history",
+        table_loto7="loto7_history",
+        prediction_runs_table="prediction_runs",
+        draw_payouts_table="draw_payouts",
+    )
+    saved = bq_repo.save_draw_payout(
+        {
+            "lottery_type": "loto6",
+            "draw_no": 2160,
+            "draw_date": "2026-12-03",
+            "main_numbers": [3, 11, 19, 25, 34, 42],
+            "tier_payouts": {"4等相当": 8_200, "5等相当": 1_000},
+            "carryover_amount": 261_808_452,
+        }
+    )
+    assert saved is True
+    # 同一回号は冪等にスキップ
+    assert bq_repo.save_draw_payout(
+        {
+            "lottery_type": "loto6",
+            "draw_no": 2160,
+            "draw_date": "2026-12-03",
+            "main_numbers": [3, 11, 19, 25, 34, 42],
+            "tier_payouts": {"4等相当": 8_200},
+        }
+    ) is False
+
+    batch_inserted = bq_repo.save_draw_payouts_batch(
+        "loto6",
+        results_to_payout_records(
+            [
+                LotoResult(
+                    lottery_type="loto6",
+                    draw_no=2160,
+                    draw_date="2026-12-03",
+                    main_numbers=[3, 11, 19, 25, 34, 42],
+                    bonus_numbers=[7],
+                    source_url="https://example.com",
+                    tier_payouts={"4等相当": 8_200},
+                ),
+                LotoResult(
+                    lottery_type="loto6",
+                    draw_no=2161,
+                    draw_date="2026-12-07",
+                    main_numbers=[2, 9, 17, 29, 36, 43],
+                    bonus_numbers=[12],
+                    source_url="https://example.com",
+                    carryover_amount=521_051_660,
+                    tier_payouts={"4等相当": 8_500},
+                ),
+            ],
+            "loto6",
+        ),
+    )
+    assert batch_inserted == 1
+    fetched = bq_repo.fetch_recent_draw_payouts("loto6")
+    assert len(fetched) == 2
+    assert fetched[0]["tier_payouts"]["4等相当"] in {8_200, 8_500}
+
+    # GenerateAndNotifyUseCase に実配当が30件以上ある場合、自動で校正が発火し通知へ反映される
+    local_repo = LocalLotoRepository(
+        base_path=str(tmp_path),
+        table_loto6="loto6_history",
+        table_loto7="loto7_history",
+        prediction_runs_table="prediction_runs",
+    )
+    history_rows = [
+        {
+            "lottery_type": "loto6",
+            "draw_no": 2000 + i,
+            "draw_date": "2026-01-01",
+            "n1": 1 + (i % 5),
+            "n2": 8,
+            "n3": 15,
+            "n4": 22,
+            "n5": 33,
+            "n6": 41,
+            "b1": 10,
+        }
+        for i in range(60)
+    ]
+    local_repo.import_rows("loto6", history_rows)
+    payout_rows = []
+    for i in range(30):
+        payout_rows.append(
+            {
+                "lottery_type": "loto6",
+                "draw_no": 2000 + i * 2,
+                "draw_date": "2026-01-01",
+                "main_numbers": [1 + (i % 5), 6, 12, 18, 24, 30],
+                "tier_payouts": {"4等相当": 3_800},
+            }
+        )
+        payout_rows.append(
+            {
+                "lottery_type": "loto6",
+                "draw_no": 2001 + i * 2,
+                "draw_date": "2026-01-04",
+                "main_numbers": [3 + (i % 4), 15, 22, 33, 38, 42],
+                "tier_payouts": {"4等相当": 9_400},
+            }
+        )
+    local_repo.save_draw_payouts_batch("loto6", payout_rows)
+
+    line_client = _FakeLineClient()
+    res = GenerateAndNotifyUseCase(
+        repository=local_repo,
+        line_client=line_client,
+        logger=logging.getLogger(__name__),
+    ).execute(
+        lottery_type="loto6",
+        history_limit=50,
+        prediction_count=5,
+        line_user_id="user-1",
+        notify_enabled=True,
+        execution_id="exec-cal",
+    )
+    assert res["payout_calibrated"] is True
+    assert res["payout_calibration_samples"] == 60
+    assert "実配当自動校正済み（直近60回）" in line_client.messages[0][1]
+
+

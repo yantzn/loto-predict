@@ -37,13 +37,13 @@ class AntiPopularityWeights:
     consecutive_run3: float = 0.35
     consecutive_pairs: float = 0.14
     arithmetic_progression: float = 0.28
-    last_digit_cluster: float = 0.20
+    last_digit_cluster: float = 0.22
     grid10_line_cluster: float = 0.18
     grid10_diagonal_cluster: float = 0.16
     parity_extreme: float = 0.22
     low_sum_bias: float = 0.18
-    latest_echo: float = 0.12
-    hot_cluster: float = 0.08
+    latest_echo: float = 0.06
+    hot_cluster: float = 0.05
     historical_exact_match: float = 5.0
 
 
@@ -270,11 +270,12 @@ def _raw_ticket_anti_popularity_score(
     # 4. 等差数列パターン回避
     raw -= w.arithmetic_progression * f["ap_severity"]
 
-    # 5. 日本公式マークシート10列グリッド（行・列・斜め）＆下一桁偏りの回避
+    # 5. 日本公式マークシート10列グリッド（10番台行・斜め）＆下一桁（＝列）偏りの回避
+    # 注: (n - 1) % 10 は n % 10 と数学的に完全等価のため、二重計上を避け
+    # last_digit_max のみで下一桁／同一列クラスタを評価し、grid10_line_cluster は
+    # 独立な行方向（10番台集中: 01-10, 11-20 等）のみに適用する。
     if f["last_digit_max"] >= 3:
         raw -= w.last_digit_cluster * (f["last_digit_max"] - 2)
-    if f["col10_max"] >= 3:
-        raw -= w.grid10_line_cluster * (f["col10_max"] - 2)
     if f["row10_max"] >= 4:
         raw -= w.grid10_line_cluster * (f["row10_max"] - 3)
     if f["diag10_max"] >= 3:

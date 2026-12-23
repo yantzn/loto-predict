@@ -1,8 +1,9 @@
 """Statistical uniformity / drift monitor for LOTO6 & LOTO7 draws.
 
 直近履歴（既定200回、最低100回以上）に対して有限母集団補正付きカイ二乗一様性検定と
-番号別Z値チェックを実施し、統計的有意な偏り（p < 0.01 または |z| >= 3.5）が発生した
-場合のみアラートを返します。平常時（一様分布と整合）はアラートを出さず過学習を防ぎます。
+ボンフェローニ多重比較補正付きの番号別Z値チェックを実施し、統計的有意な偏り
+（p < 0.01 または多重比較補正後 |z| >= z_bonferroni）が発生した場合のみアラートを返します。
+平常時（一様分布と整合）はアラートを出さず過学習を防ぎます。
 """
 
 from __future__ import annotations
@@ -26,6 +27,21 @@ class DriftReport:
     outlier_numbers: list[tuple[int, float]]
     alert_triggered: bool
     summary_text: str | None
+    z_threshold_used: float = 0.0
+
+
+def _normal_upper_quantile(upper_tail_p: float) -> float:
+    """標準正規分布の上側確率 p に対する分位点 z を二分法（erfcベース）で高精度に求める。"""
+    p = max(1e-12, min(0.5, upper_tail_p))
+    lo, hi = 0.0, 8.0
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        tail = 0.5 * math.erfc(mid / math.sqrt(2.0))
+        if tail > p:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
 
 
 def _chi2_survival_function(x: float, df: int) -> float:
@@ -76,8 +92,9 @@ def evaluate_draw_uniformity_drift(
     lottery_type: str,
     draws: Sequence[Draw],
     min_draws: int = 100,
+    max_draws: int | None = 200,
     p_value_threshold: float = 0.01,
-    z_threshold: float = 3.5,
+    z_threshold: float | None = None,
 ) -> DriftReport:
     normalized = str(lottery_type).strip().lower()
     if normalized == "loto6":
@@ -87,8 +104,16 @@ def evaluate_draw_uniformity_drift(
     else:
         raise ValueError(f"unsupported lottery_type: {lottery_type}")
 
-    draw_count = len(draws)
+    window_draws = list(draws[:max_draws]) if (max_draws is not None and max_draws > 0) else list(draws)
+    draw_count = len(window_draws)
     df = n_total - 1
+    # 未指定時は家族単位の有意水準 p_value_threshold を N 番号でボンフェローニ補正する
+    # （LOTO6: N=43, alpha=0.01 -> z≈3.68 / LOTO7: N=37, alpha=0.01 -> z≈3.64）。
+    effective_z_threshold = (
+        float(z_threshold)
+        if z_threshold is not None
+        else _normal_upper_quantile(p_value_threshold / (2.0 * n_total))
+    )
     if draw_count < min_draws:
         return DriftReport(
             lottery_type=normalized,
@@ -100,10 +125,11 @@ def evaluate_draw_uniformity_drift(
             outlier_numbers=[],
             alert_triggered=False,
             summary_text=None,
+            z_threshold_used=round(effective_z_threshold, 4),
         )
 
     counts: Counter[int] = Counter()
-    for draw in draws:
+    for draw in window_draws:
         for num in {int(v) for v in draw}:
             if 1 <= num <= n_total:
                 counts[num] += 1
@@ -121,7 +147,7 @@ def evaluate_draw_uniformity_drift(
         for n in range(1, n_total + 1)
     ]
     outliers = sorted(
-        [(n, round(z, 2)) for n, z in z_scores if abs(z) >= z_threshold],
+        [(n, round(z, 2)) for n, z in z_scores if abs(z) >= effective_z_threshold],
         key=lambda item: -abs(item[1]),
     )
     max_abs_z = max((abs(z) for _, z in z_scores), default=0.0)
@@ -148,4 +174,5 @@ def evaluate_draw_uniformity_drift(
         outlier_numbers=outliers,
         alert_triggered=alert,
         summary_text=summary_text,
+        z_threshold_used=round(effective_z_threshold, 4),
     )
