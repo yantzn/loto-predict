@@ -64,6 +64,7 @@ def _build_regression_vector(
         top_hot=top_hot,
     )
     month_limit = 2.0 if lottery_type == "loto6" else 3.0
+    hot_limit = 2.0 if lottery_type == "loto6" else 3.0
     return [
         f["all_birthday"],
         max(0.0, f["month_zone_count"] - month_limit),
@@ -75,7 +76,7 @@ def _build_regression_vector(
         max(0.0, f["last_digit_max"] - 2.0),
         max(0.0, 0.75 - f["sum_ratio"]) / 0.15,
         max(0.0, f["latest_overlap"] - 2.0) if latest_draw else 0.0,
-        max(0.0, f["hot_overlap"] - 3.0) if top_hot else 0.0,
+        max(0.0, f["hot_overlap"] - hot_limit) if top_hot else 0.0,
     ]
 
 
@@ -218,11 +219,17 @@ def fit_anti_popularity_weights_from_payouts(
         *,
         min_ratio: float = 0.5,
         max_ratio: float = 2.0,
+        negative_scale: float | None = None,
     ) -> float:
         # 実データで配当低下（effect > 0）が確認された特徴量のペナルティを増強し、
-        # 過度な暴走を防ぐため既定値の min_ratio〜max_ratio 倍の安全域に収める。
-        empirical = max(0.0, default_val + effect * scale)
-        blended = (1.0 - blend_strength) * default_val + blend_strength * empirical
+        # 逆に実配当が高い側（effect < 0）へ振れた特徴量は min_ratio まで滑らかに縮小する。
+        eff_scale = (
+            negative_scale
+            if (effect < 0.0 and negative_scale is not None)
+            else scale
+        )
+        raw_target = default_val + effect * eff_scale
+        blended = (1.0 - blend_strength) * default_val + blend_strength * raw_target
         return round(max(default_val * min_ratio, min(default_val * max_ratio, blended)), 4)
 
     calibrated_weights = AntiPopularityWeights(
@@ -230,11 +237,36 @@ def fit_anti_popularity_weights_from_payouts(
         high_number_bonus=defaults.high_number_bonus,
         month_zone_cluster=_adjust(defaults.month_zone_cluster, effects["month_zone_excess"], 0.6),
         consecutive_run3=defaults.consecutive_run3,
-        consecutive_pairs=_adjust(defaults.consecutive_pairs, effects["consec_pairs"], 0.5),
+        # 日本の実配当で逆効果（高配当寄り）と出やすい構造特徴は 0.0 まで縮小を許容する
+        consecutive_pairs=_adjust(
+            defaults.consecutive_pairs,
+            effects["consec_pairs"],
+            0.5,
+            min_ratio=0.0,
+            negative_scale=2.5,
+        ),
         arithmetic_progression=_adjust(defaults.arithmetic_progression, effects["ap_severity"], 0.6),
-        last_digit_cluster=_adjust(defaults.last_digit_cluster, effects["last_digit_excess"], 0.5),
-        grid10_line_cluster=_adjust(defaults.grid10_line_cluster, effects["grid10_row_excess"], 0.5),
-        grid10_diagonal_cluster=_adjust(defaults.grid10_diagonal_cluster, effects["grid10_diag_excess"], 0.5),
+        last_digit_cluster=_adjust(
+            defaults.last_digit_cluster,
+            effects["last_digit_excess"],
+            0.5,
+            min_ratio=0.0,
+            negative_scale=2.0,
+        ),
+        grid10_line_cluster=_adjust(
+            defaults.grid10_line_cluster,
+            effects["grid10_row_excess"],
+            0.5,
+            min_ratio=0.0,
+            negative_scale=2.5,
+        ),
+        grid10_diagonal_cluster=_adjust(
+            defaults.grid10_diagonal_cluster,
+            effects["grid10_diag_excess"],
+            0.5,
+            min_ratio=0.0,
+            negative_scale=2.0,
+        ),
         parity_extreme=defaults.parity_extreme,
         low_sum_bias=_adjust(defaults.low_sum_bias, effects["low_sum_excess"], 0.5),
         # latest_echo / hot_cluster は方向性が未実証のため、実配当で効果がなければ 0.0 まで縮小許容
@@ -244,6 +276,7 @@ def fit_anti_popularity_weights_from_payouts(
             0.4,
             min_ratio=0.0,
             max_ratio=2.5,
+            negative_scale=2.0,
         ),
         hot_cluster=_adjust(
             defaults.hot_cluster,
@@ -251,6 +284,7 @@ def fit_anti_popularity_weights_from_payouts(
             0.4,
             min_ratio=0.0,
             max_ratio=2.5,
+            negative_scale=2.0,
         ),
         historical_exact_match=defaults.historical_exact_match,
     )

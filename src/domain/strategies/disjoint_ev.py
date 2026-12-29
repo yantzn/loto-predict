@@ -56,7 +56,7 @@ class DisjointEvConfig:
     anchor_count: int = 2
     high_number_floor: int = 32
     max_latest_echo_per_ticket: int = 2
-    max_hot_cluster_per_ticket: int = 3
+    max_hot_cluster_per_ticket: int | None = None
     anti_popularity_weights: AntiPopularityWeights = AntiPopularityWeights()
 
 
@@ -295,10 +295,16 @@ def _raw_ticket_anti_popularity_score(
         raw += 0.03
 
     # 7. 前回当選数字・公開Hot上位の単一口への集中回避
+    # LOTO6（6個選択）ではTop10中3個以上、LOTO7（7個選択）では4個以上を過集中とみなす
+    hot_limit = (
+        cfg.max_hot_cluster_per_ticket
+        if cfg.max_hot_cluster_per_ticket is not None
+        else (2 if lottery_type == "loto6" else 3)
+    )
     if f["latest_overlap"] > cfg.max_latest_echo_per_ticket:
         raw -= w.latest_echo * (f["latest_overlap"] - cfg.max_latest_echo_per_ticket)
-    if f["hot_overlap"] > cfg.max_hot_cluster_per_ticket:
-        raw -= w.hot_cluster * (f["hot_overlap"] - cfg.max_hot_cluster_per_ticket)
+    if f["hot_overlap"] > hot_limit:
+        raw -= w.hot_cluster * (f["hot_overlap"] - hot_limit)
 
     # 8. 過去1等当選組合せそのものの丸コピー一致回避
     if f["is_historical_exact"] > 0:

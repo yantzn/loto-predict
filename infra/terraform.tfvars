@@ -40,3 +40,4 @@ fetch_loto7_cron    = "5,35 21 * * 5"
 
 prediction_strategy_loto6 = "disjoint_ev_v1"
 prediction_strategy_loto7 = "disjoint_ev_v1"
+dynamic_sizing_enabled    = true

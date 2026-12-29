@@ -183,7 +183,8 @@ def evaluate_prediction_run(
     best_main = 0
     best_bonus = 0
     best_prize = "該当なし"
-    used_actual_payout = False
+    has_actual_payouts = bool(actual_tier_payouts)
+    used_estimated_fallback = False
 
     for index, ticket in enumerate(tickets, start=1):
         nums = [int(n) for n in ticket]
@@ -191,17 +192,15 @@ def evaluate_prediction_run(
         m_match = len(t_set & main_set)
         b_match = len(t_set & bonus_set)
         prize_label = judge_prize_label(normalized, m_match, b_match)
-        if (
-            prize_label != "該当なし"
-            and actual_tier_payouts is not None
-            and prize_label in actual_tier_payouts
-        ):
-            payout = int(actual_tier_payouts[prize_label])
-            used_actual_payout = True
-        else:
-            payout = payout_for_prize_label(prize_label, prize_table)
         if prize_label != "該当なし":
+            if actual_tier_payouts is not None and prize_label in actual_tier_payouts:
+                payout = int(actual_tier_payouts[prize_label])
+            else:
+                payout = payout_for_prize_label(prize_label, prize_table)
+                used_estimated_fallback = True
             winning_tickets += 1
+        else:
+            payout = 0
         total_payout += payout
 
         if (
@@ -253,7 +252,7 @@ def evaluate_prediction_run(
         ticket_evaluations=ticket_evals,
         evaluated_at=evaluated_at or datetime.now(timezone.utc).isoformat(),
         strategy=strategy,
-        payout_source="actual" if used_actual_payout else "estimated",
+        payout_source="actual" if (has_actual_payouts and not used_estimated_fallback) else "estimated",
     )
 
 

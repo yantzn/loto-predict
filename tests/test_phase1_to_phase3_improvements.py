@@ -1096,3 +1096,104 @@ def test_audit4_bigquery_draw_payouts_and_live_calibration_in_usecase(tmp_path: 
     assert "実配当自動校正済み（直近60回）" in line_client.messages[0][1]
 
 
+def test_calibrator_shrinks_opposite_sign_patterns_below_half_and_detects_loto6_hot_signal() -> None:
+    # 同一10番台4個を含む回の配当が理論値より高い（＝日本では不人気で高配当寄り）合成データ
+    records = []
+    for i in range(40):
+        # 21-30 の同一10番台に4個固まり、配当は12,000円（理論6,800円より大幅高騰）
+        records.append(
+            {
+                "draw_no": 1900 + i * 2,
+                "main_numbers": [5, 21, 22, 25, 28, 39],
+                "tier_payouts": {"4等相当": 12_000},
+            }
+        )
+        # 分散した回は理論並みの6,800円
+        records.append(
+            {
+                "draw_no": 1901 + i * 2,
+                "main_numbers": [2 + (i % 4), 13, 19, 27, 34, 41],
+                "tier_payouts": {"4等相当": 6_800},
+            }
+        )
+    defaults = AntiPopularityWeights()
+    cal = fit_anti_popularity_weights_from_payouts(
+        lottery_type="loto6",
+        payout_records=records,
+        min_samples=30,
+        base_weights=defaults,
+    )
+    assert cal.calibrated is True
+    assert cal.feature_effects["grid10_row_excess"] < 0
+    # min_ratio=0.0 緩和により 0.5x (=0.09) を下回って縮小できること
+    assert cal.weights.grid10_line_cluster < defaults.grid10_line_cluster * 0.5
+    # LOTO6 では Top10 中3個以上で学習信号が乗ること（0.0固定にならない）
+    assert cal.feature_effects["hot_cluster_excess"] != 0.0
+
+
+def test_evaluation_payout_source_marks_actual_on_zero_win_when_payouts_provided() -> None:
+    ev_with_actual = evaluate_prediction_run(
+        execution_id="e-zero-actual",
+        lottery_type="loto6",
+        draw_no=2167,
+        draw_date="2026-12-28",
+        tickets=[[7, 14, 16, 31, 33, 36]],
+        main_numbers=[1, 9, 12, 14, 15, 16],
+        bonus_numbers=[21],
+        strategy="disjoint_ev_v1",
+        actual_tier_payouts={"4等相当": 5_800, "5等相当": 1_000},
+    )
+    assert ev_with_actual.winning_ticket_count == 0
+    assert ev_with_actual.payout_source == "actual"
+
+    ev_without_actual = evaluate_prediction_run(
+        execution_id="e-zero-est",
+        lottery_type="loto6",
+        draw_no=2167,
+        draw_date="2026-12-28",
+        tickets=[[7, 14, 16, 31, 33, 36]],
+        main_numbers=[1, 9, 12, 14, 15, 16],
+        bonus_numbers=[21],
+        strategy="disjoint_ev_v1",
+        actual_tier_payouts=None,
+    )
+    assert ev_without_actual.payout_source == "estimated"
+
+
+def test_loto7_dynamic_sizing_keeps_5_on_high_carryover_and_reduces_to_3_on_zero() -> None:
+    assert (
+        resolve_dynamic_prediction_count(
+            lottery_type="loto7",
+            base_count=5,
+            carryover_amount=1_200_000_000,
+            enabled=True,
+            boost_count=5,
+            low_count=3,
+        )
+        == 5
+    )
+    assert (
+        resolve_dynamic_prediction_count(
+            lottery_type="loto7",
+            base_count=5,
+            carryover_amount=975_596_650,
+            enabled=True,
+            boost_count=5,
+            low_count=3,
+        )
+        == 5
+    )
+    assert (
+        resolve_dynamic_prediction_count(
+            lottery_type="loto7",
+            base_count=5,
+            carryover_amount=0,
+            enabled=True,
+            boost_count=5,
+            low_count=3,
+        )
+        == 3
+    )
+
+
+

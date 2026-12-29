@@ -109,7 +109,7 @@ variable "prediction_strategy_loto7" {
 variable "dynamic_sizing_enabled" {
   description = "Enable carryover-responsive dynamic prediction count sizing"
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "carryover_boost_count_loto6" {
